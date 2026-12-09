@@ -1,23 +1,17 @@
-require('dotenv').config();
-const path = require('path');
 const express = require('express');
-const { getPool, isDbConfigured } = require('./db');
+const { getPool, isDbConfigured } = require('../config/db');
 
-const app = express();
-const PORT = process.env.PORT || 3000;
+const router = express.Router();
 
-app.use(express.json());
-app.use(express.urlencoded({ extended: true }));
-app.use(express.static(path.join(__dirname, 'public')));
-
-// 測試伺服器與 Azure SQL Database 連線狀態
-app.get('/api/health', async (req, res) => {
+// GET /api/health - 測試伺服器與 Azure SQL Database 連線狀態
+router.get('/', async (req, res) => {
   if (!isDbConfigured()) {
     return res.status(503).json({
       ok: false,
       server: 'running',
       database: 'not_configured',
-      message: '網站伺服器運作正常，但尚未設定資料庫環境變數（DB_SERVER / DB_NAME / DB_USER / DB_PASSWORD）。',
+      message:
+        '網站伺服器運作正常，但尚未設定資料庫環境變數（DB_SERVER / DB_NAME / DB_USER / DB_PASSWORD）。',
     });
   }
 
@@ -50,8 +44,4 @@ app.get('/api/health', async (req, res) => {
   }
 });
 
-// 之後高鐵訂票 API 可以寫在這裡（例如 /api/stations, /api/trains, /api/bookings）
-
-app.listen(PORT, () => {
-  console.log(`THSR Booking Server is running on port ${PORT}`);
-});
+module.exports = router;

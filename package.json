@@ -1,11 +1,11 @@
 {
-  "name": "thsr-booking-system",
+  "name": "fju-thsr-booking-system",
   "version": "1.0.0",
-  "description": "期末專題：高鐵訂票系統 (Node.js + Express + Azure SQL Database)",
-  "main": "server.js",
+  "description": "輔大資工 資料庫系統概論期末專題：高鐵訂票系統 (Node.js + Express + Azure SQL Database)",
+  "main": "backend/server.js",
   "scripts": {
-    "start": "node server.js",
-    "dev": "node --watch server.js"
+    "start": "node backend/server.js",
+    "dev": "node --watch backend/server.js"
   },
   "engines": {
     "node": ">=20.0.0"

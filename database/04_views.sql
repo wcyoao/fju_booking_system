@@ -1,0 +1,2 @@
+-- 04_views.sql
+-- TODO: 放置 CREATE VIEW 語法（規格書必交 + 加分項 +2）

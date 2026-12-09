@@ -1,0 +1,2 @@
+-- 07_queries.sql
+-- TODO: 放置展示查詢（CRUD、3+ JOIN、3+ Aggregate Functions、2+ GROUP BY / HAVING）

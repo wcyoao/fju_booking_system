@@ -1,0 +1,2 @@
+-- 01_create_tables.sql
+-- TODO: 放置高鐵訂票系統的 CREATE TABLE 語法（至少 6 個正規化 Entity、含 PK/FK）

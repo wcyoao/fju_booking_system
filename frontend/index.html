@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>高鐵訂票系統 | THSR Booking</title>
+  <link rel="stylesheet" href="/css/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <div class="brand">
+        <span class="brand-badge">THSR</span>
+        <span>高鐵訂票系統</span>
+      </div>
+      <span class="tag">輔大資工 資料庫系統概論期末專題</span>
+    </div>
+  </header>
+
+  <main class="container main-content">
+    <section class="hero card">
+      <h1>歡迎來到高鐵網路訂票系統</h1>
+      <p class="subtitle">
+        Node.js (Express) + Azure SQL Database 雲端架構已啟動，你可以從這裡開始擴充車次查詢、選位訂票、營運統計與 AI 智慧查票功能。
+      </p>
+    </section>
+
+    <section class="card status-card">
+      <div class="status-header">
+        <h2>系統與資料庫連線檢查</h2>
+        <button id="checkBtn" class="btn-primary" type="button">測試 Azure SQL 連線</button>
+      </div>
+      <div id="statusBox" class="status-box status-idle">
+        點擊上方按鈕測試網站是否成功連上 Azure SQL Database。
+      </div>
+    </section>
+
+    <section class="grid">
+      <article class="card feature">
+        <h3>車次查詢</h3>
+        <p>規劃中：多表 JOIN 查詢起訖站、乘車日期與剩餘座位。</p>
+      </article>
+      <article class="card feature">
+        <h3>線上訂票 / 退票</h3>
+        <p>規劃中：使用 Stored Procedure 與 Transaction 防止超賣。</p>
+      </article>
+      <article class="card feature">
+        <h3>營運統計分析</h3>
+        <p>規劃中：使用 Aggregate Functions 與 GROUP BY / HAVING。</p>
+      </article>
+      <article class="card feature">
+        <h3>AI 智慧查票</h3>
+        <p>規劃中：自然語言轉 SQL（NL2SQL）智慧查詢班次與統計。</p>
+      </article>
+    </section>
+  </main>
+
+  <script src="/js/main.js"></script>
+</body>
+</html>
