@@ -4,13 +4,19 @@ const { retrieveRelevantRules } = require('../services/knowledgeBase');
 
 const router = express.Router();
 
-const GITHUB_MODELS_URL = 'https://models.github.ai/inference/chat/completions';
-const DEFAULT_GITHUB_MODEL = process.env.GITHUB_MODEL || 'openai/gpt-4o-mini';
+const GROQ_URL = 'https://api.groq.com/openai/v1/chat/completions';
+const OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions';
+
+const DEFAULT_GROQ_MODEL = process.env.GROQ_MODEL || 'llama-3.3-70b-versatile';
+const DEFAULT_OPENROUTER_MODEL = process.env.OPENROUTER_MODEL || 'openrouter/free';
 const DEFAULT_GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
 
 function getActiveProvider() {
-  if (process.env.GITHUB_TOKEN) {
-    return { provider: 'github_models', model: DEFAULT_GITHUB_MODEL };
+  if (process.env.GROQ_API_KEY) {
+    return { provider: 'groq', model: DEFAULT_GROQ_MODEL };
+  }
+  if (process.env.OPENROUTER_API_KEY) {
+    return { provider: 'openrouter', model: DEFAULT_OPENROUTER_MODEL };
   }
   if (process.env.GEMINI_API_KEY) {
     return { provider: 'gemini', model: DEFAULT_GEMINI_MODEL };
@@ -18,7 +24,16 @@ function getActiveProvider() {
   return { provider: null, model: null };
 }
 
-async function callGitHubModels({ systemInstruction, recentHistory, userQuestion, model }) {
+async function callOpenAICompatible({
+  url,
+  apiKey,
+  model,
+  providerLabel,
+  extraHeaders = {},
+  systemInstruction,
+  recentHistory,
+  userQuestion,
+}) {
   const messages = [
     { role: 'system', content: systemInstruction },
     ...recentHistory.map((item) => ({
@@ -28,13 +43,12 @@ async function callGitHubModels({ systemInstruction, recentHistory, userQuestion
     { role: 'user', content: userQuestion },
   ];
 
-  const response = await fetch(GITHUB_MODELS_URL, {
+  const response = await fetch(url, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      Accept: 'application/vnd.github+json',
-      Authorization: `Bearer ${process.env.GITHUB_TOKEN}`,
-      'X-GitHub-Api-Version': '2022-11-28',
+      Authorization: `Bearer ${apiKey}`,
+      ...extraHeaders,
     },
     body: JSON.stringify({
       model,
@@ -43,14 +57,29 @@ async function callGitHubModels({ systemInstruction, recentHistory, userQuestion
     }),
   });
 
-  const data = await response.json().catch(() => ({}));
+  const rawText = await response.text();
+  let data;
+  try {
+    data = JSON.parse(rawText);
+  } catch {
+    throw new Error(
+      `${providerLabel} 回傳非 JSON 內容 (HTTP ${response.status})：${rawText.slice(0, 120)}`
+    );
+  }
+
   if (!response.ok) {
     const errMsg =
       data?.error?.message || data?.message || JSON.stringify(data) || `HTTP ${response.status}`;
-    throw new Error(`GitHub Models API 錯誤 (${response.status}): ${errMsg}`);
+    throw new Error(`${providerLabel} 錯誤 (${response.status}): ${errMsg}`);
   }
 
-  return data?.choices?.[0]?.message?.content || '';
+  const content = data?.choices?.[0]?.message?.content;
+  if (!content || !content.trim()) {
+    const finishReason = data?.choices?.[0]?.finish_reason || 'unknown';
+    throw new Error(`${providerLabel} 未回傳文字內容（finish_reason: ${finishReason}）`);
+  }
+
+  return content.trim();
 }
 
 async function callGemini({ systemInstruction, recentHistory, userQuestion, model }) {
@@ -72,7 +101,10 @@ async function callGemini({ systemInstruction, recentHistory, userQuestion, mode
     },
   });
 
-  return response.text || '';
+  if (!response.text || !response.text.trim()) {
+    throw new Error('Gemini 未回傳文字內容');
+  }
+  return response.text.trim();
 }
 
 // GET /api/ai/status - 讓前端檢查 AI 功能是否已設定金鑰
@@ -103,7 +135,7 @@ router.post('/chat', async (req, res) => {
       ok: false,
       code: 'AI_NOT_CONFIGURED',
       message:
-        '尚未設定 AI 金鑰環境變數。請至 Azure App Service「設定 → 環境變數」新增 GITHUB_TOKEN（或 GEMINI_API_KEY）後即可啟用 AI 客服！',
+        '尚未設定 AI 金鑰環境變數。請至 Azure App Service「設定 → 環境變數」新增 GROQ_API_KEY 或 OPENROUTER_API_KEY 後即可啟用 AI 客服！',
     });
   }
 
@@ -144,14 +176,38 @@ router.post('/chat', async (req, res) => {
           }))
       : [];
 
-    const reply =
-      provider === 'github_models'
-        ? await callGitHubModels({ systemInstruction, recentHistory, userQuestion, model })
-        : await callGemini({ systemInstruction, recentHistory, userQuestion, model });
+    let reply;
+    if (provider === 'groq') {
+      reply = await callOpenAICompatible({
+        url: GROQ_URL,
+        apiKey: process.env.GROQ_API_KEY,
+        model,
+        providerLabel: 'Groq API',
+        systemInstruction,
+        recentHistory,
+        userQuestion,
+      });
+    } else if (provider === 'openrouter') {
+      reply = await callOpenAICompatible({
+        url: OPENROUTER_URL,
+        apiKey: process.env.OPENROUTER_API_KEY,
+        model,
+        providerLabel: 'OpenRouter API',
+        extraHeaders: {
+          'HTTP-Referer': 'https://fjudb10-hmgegah0e8emdrfu.eastasia-01.azurewebsites.net',
+          'X-Title': 'FJU THSR Booking System',
+        },
+        systemInstruction,
+        recentHistory,
+        userQuestion,
+      });
+    } else {
+      reply = await callGemini({ systemInstruction, recentHistory, userQuestion, model });
+    }
 
     res.json({
       ok: true,
-      reply: reply || '抱歉，我暫時無法產生回覆，請稍後再試一次。',
+      reply,
       sources,
       provider,
       model,
