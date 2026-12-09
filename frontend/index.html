@@ -21,14 +21,54 @@
     <section class="hero card">
       <h1>歡迎來到高鐵網路訂票系統</h1>
       <p class="subtitle">
-        Node.js (Express) + Azure SQL Database 雲端架構已啟動，你可以從這裡開始擴充車次查詢、選位訂票、營運統計與 AI 智慧查票功能。
+        Node.js (Express) + Azure SQL Database + Gemini RAG 智慧客服雲端架構已啟動。
       </p>
+    </section>
+
+    <!-- 高鐵 AI 規則助手（Phase 1: RAG；之後可擴充 NL2SQL 查即時車次） -->
+    <section class="card chat-card">
+      <div class="chat-header">
+        <div>
+          <h2>高鐵 AI 規則助手（RAG）</h2>
+          <p class="chat-subtitle">
+            依台灣高鐵乘車與訂票規則知識庫即時作答（後續建立資料表後將升級支援 NL2SQL 查車次）
+          </p>
+        </div>
+        <span id="aiBadge" class="ai-badge ai-badge-checking">檢查 AI 狀態中...</span>
+      </div>
+
+      <div class="quick-prompts" aria-label="常見問題快捷鍵">
+        <button type="button" class="chip" data-q="退票手續費怎麼算？最晚什麼時候要退？">退票手續費怎麼算？</button>
+        <button type="button" class="chip" data-q="早鳥優惠和大學生優惠分別有哪些規定？">早鳥 / 大學生優惠</button>
+        <button type="button" class="chip" data-q="可以帶寵物上高鐵嗎？行李尺寸限制是什麼？">寵物與行李限制</button>
+        <button type="button" class="chip" data-q="高鐵由北到南有哪些車站？商務車廂在第幾車？">車站順序與車廂</button>
+        <button type="button" class="chip" data-q="高鐵誤點多久可以退費賠償？">誤點賠償規則</button>
+      </div>
+
+      <div id="chatMessages" class="chat-messages">
+        <div class="msg msg-bot">
+          <div class="msg-bubble">
+            你好！我是高鐵 AI 規則助手。你可以點上方常見問題，或直接輸入任何關於高鐵訂票、退票、優惠、行李或車站的問題！
+          </div>
+        </div>
+      </div>
+
+      <form id="chatForm" class="chat-form">
+        <input
+          id="chatInput"
+          type="text"
+          placeholder="輸入問題，例如：訂票後最晚什麼時候要付款？"
+          autocomplete="off"
+          required
+        />
+        <button id="chatSendBtn" class="btn-primary" type="submit">送出</button>
+      </form>
     </section>
 
     <section class="card status-card">
       <div class="status-header">
         <h2>系統與資料庫連線檢查</h2>
-        <button id="checkBtn" class="btn-primary" type="button">測試 Azure SQL 連線</button>
+        <button id="checkBtn" class="btn-secondary" type="button">測試 Azure SQL 連線</button>
       </div>
       <div id="statusBox" class="status-box status-idle">
         點擊上方按鈕測試網站是否成功連上 Azure SQL Database。
@@ -49,8 +89,8 @@
         <p>規劃中：使用 Aggregate Functions 與 GROUP BY / HAVING。</p>
       </article>
       <article class="card feature">
-        <h3>AI 智慧查票</h3>
-        <p>規劃中：自然語言轉 SQL（NL2SQL）智慧查詢班次與統計。</p>
+        <h3>AI 智慧查票（Phase 2）</h3>
+        <p>已上線規則問答 RAG；資料庫建置完成後將整合 NL2SQL 查詢車次。</p>
       </article>
     </section>
   </main>
