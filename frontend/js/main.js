@@ -109,7 +109,7 @@ async function checkAiStatus() {
       aiBadge.textContent = `AI 已就緒（${data.model}）`;
     } else {
       aiBadge.className = 'ai-badge ai-badge-warn';
-      aiBadge.textContent = '尚未設定 GEMINI_API_KEY';
+      aiBadge.textContent = '尚未設定 AI 金鑰';
     }
   } catch {
     aiBadge.className = 'ai-badge ai-badge-warn';

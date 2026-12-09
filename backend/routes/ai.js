@@ -4,19 +4,84 @@ const { retrieveRelevantRules } = require('../services/knowledgeBase');
 
 const router = express.Router();
 
-const DEFAULT_MODEL = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
+const GITHUB_MODELS_URL = 'https://models.github.ai/inference/chat/completions';
+const DEFAULT_GITHUB_MODEL = process.env.GITHUB_MODEL || 'openai/gpt-4o-mini';
+const DEFAULT_GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
 
-function getAiClient() {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) return null;
-  return new GoogleGenAI({ apiKey });
+function getActiveProvider() {
+  if (process.env.GITHUB_TOKEN) {
+    return { provider: 'github_models', model: DEFAULT_GITHUB_MODEL };
+  }
+  if (process.env.GEMINI_API_KEY) {
+    return { provider: 'gemini', model: DEFAULT_GEMINI_MODEL };
+  }
+  return { provider: null, model: null };
+}
+
+async function callGitHubModels({ systemInstruction, recentHistory, userQuestion, model }) {
+  const messages = [
+    { role: 'system', content: systemInstruction },
+    ...recentHistory.map((item) => ({
+      role: item.role === 'model' ? 'assistant' : 'user',
+      content: item.text,
+    })),
+    { role: 'user', content: userQuestion },
+  ];
+
+  const response = await fetch(GITHUB_MODELS_URL, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/vnd.github+json',
+      Authorization: `Bearer ${process.env.GITHUB_TOKEN}`,
+      'X-GitHub-Api-Version': '2022-11-28',
+    },
+    body: JSON.stringify({
+      model,
+      messages,
+      temperature: 0.3,
+    }),
+  });
+
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const errMsg =
+      data?.error?.message || data?.message || JSON.stringify(data) || `HTTP ${response.status}`;
+    throw new Error(`GitHub Models API 錯誤 (${response.status}): ${errMsg}`);
+  }
+
+  return data?.choices?.[0]?.message?.content || '';
+}
+
+async function callGemini({ systemInstruction, recentHistory, userQuestion, model }) {
+  const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
+  const contents = [
+    ...recentHistory.map((item) => ({
+      role: item.role,
+      parts: [{ text: item.text }],
+    })),
+    { role: 'user', parts: [{ text: userQuestion }] },
+  ];
+
+  const response = await ai.models.generateContent({
+    model,
+    contents,
+    config: {
+      systemInstruction,
+      temperature: 0.3,
+    },
+  });
+
+  return response.text || '';
 }
 
 // GET /api/ai/status - 讓前端檢查 AI 功能是否已設定金鑰
 router.get('/status', (req, res) => {
+  const { provider, model } = getActiveProvider();
   res.json({
-    configured: Boolean(process.env.GEMINI_API_KEY),
-    model: DEFAULT_MODEL,
+    configured: Boolean(provider),
+    provider,
+    model,
     mode: 'rag_rules', // Phase 2 擴充資料庫後將升級為 rag_rules + nl2sql
   });
 });
@@ -32,13 +97,13 @@ router.post('/chat', async (req, res) => {
     });
   }
 
-  const ai = getAiClient();
-  if (!ai) {
+  const { provider, model } = getActiveProvider();
+  if (!provider) {
     return res.status(503).json({
       ok: false,
       code: 'AI_NOT_CONFIGURED',
       message:
-        '尚未設定 GEMINI_API_KEY 環境變數。請至 Azure App Service「設定 → 環境變數」新增 GEMINI_API_KEY 後即可啟用 AI 客服！',
+        '尚未設定 AI 金鑰環境變數。請至 Azure App Service「設定 → 環境變數」新增 GITHUB_TOKEN（或 GEMINI_API_KEY）後即可啟用 AI 客服！',
     });
   }
 
@@ -75,31 +140,21 @@ router.post('/chat', async (req, res) => {
           )
           .map((item) => ({
             role: item.role,
-            parts: [{ text: item.text.trim() }],
+            text: item.text.trim(),
           }))
       : [];
 
-    const contents = [
-      ...recentHistory,
-      { role: 'user', parts: [{ text: userQuestion }] },
-    ];
-
-    const response = await ai.models.generateContent({
-      model: DEFAULT_MODEL,
-      contents,
-      config: {
-        systemInstruction,
-        temperature: 0.3,
-      },
-    });
-
-    const reply = response.text || '抱歉，我暫時無法產生回覆，請稍後再試一次。';
+    const reply =
+      provider === 'github_models'
+        ? await callGitHubModels({ systemInstruction, recentHistory, userQuestion, model })
+        : await callGemini({ systemInstruction, recentHistory, userQuestion, model });
 
     res.json({
       ok: true,
-      reply,
+      reply: reply || '抱歉，我暫時無法產生回覆，請稍後再試一次。',
       sources,
-      model: DEFAULT_MODEL,
+      provider,
+      model,
     });
   } catch (err) {
     console.error('[AI Chat Error]', err);
