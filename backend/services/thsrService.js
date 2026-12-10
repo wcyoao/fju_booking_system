@@ -784,6 +784,8 @@ async function hydrateReservations(pool, resRows) {
       Run_ID: d.Run_ID,
       Train_No: d.Train_No,
       Travel_Date: formatSqlDate(d.Travel_Date),
+      Boarding_Stop_ID: d.Boarding_Stop_ID,
+      Alighting_Stop_ID: d.Alighting_Stop_ID,
       Boarding_Sequence: d.Boarding_Sequence,
       Alighting_Sequence: d.Alighting_Sequence,
       Boarding_Station_Name: d.Boarding_Station_Name,
@@ -1060,6 +1062,96 @@ async function cancelReservation(
   throw new Error(`此訂位目前狀態為 ${currentStatus}，無法辦理退票`);
 }
 
+// ===== 7B. 更換已訂位之座位（更新 Seat_Assignment.Seat_ID，受 trg_SeatAssignment_NoOverlap 保護） =====
+async function changeReservationSeat(
+  reservationId,
+  usersId,
+  { preference = 'AISLE', seatNo = null } = {}
+) {
+  await verifyReservationOwner(reservationId, usersId);
+  const reservation = await getReservationById(reservationId);
+
+  if (
+    reservation.Raw_Reservation_Status !== 'PENDING' &&
+    reservation.Raw_Reservation_Status !== 'PAID'
+  ) {
+    throw new Error(`訂單 #${reservationId} 目前狀態為 ${reservation.Reservation_Status}，無法更換座位`);
+  }
+
+  const activeDetails = reservation.Details.filter((d) => d.Detail_Status === 'ACTIVE');
+  if (activeDetails.length === 0) {
+    throw new Error('此訂單沒有可更換座位的有效車票');
+  }
+
+  const pool = await getPool();
+  const changedResults = [];
+  const usedNewSeatIds = new Set();
+
+  for (const d of activeDetails) {
+    const seatMap = await getRunSeatMap({
+      runId: d.Run_ID,
+      fromStationId: (
+        await pool
+          .request()
+          .input('Stop_ID', sql.Int, d.Boarding_Stop_ID)
+          .query('SELECT Station_ID FROM dbo.Train_Stop WHERE Stop_ID = @Stop_ID')
+      ).recordset[0].Station_ID,
+      toStationId: (
+        await pool
+          .request()
+          .input('Stop_ID', sql.Int, d.Alighting_Stop_ID)
+          .query('SELECT Station_ID FROM dbo.Train_Stop WHERE Stop_ID = @Stop_ID')
+      ).recordset[0].Station_ID,
+      seatClass: d.Seat_Class || 'STANDARD',
+    });
+
+    const freeSeats = seatMap.Seats.filter(
+      (s) => !s.Occupied && !usedNewSeatIds.has(s.Seat_ID)
+    );
+
+    let picked = null;
+    if (seatNo) {
+      picked = freeSeats.find(
+        (s) => s.Seat_No.toUpperCase() === String(seatNo).trim().toUpperCase()
+      );
+      if (!picked) {
+        throw new Error(`座位 ${seatNo} 在此區間已被佔用或不存在，請改選其他座位`);
+      }
+    } else {
+      picked = freeSeats.find((s) => s.Position === preference);
+      if (!picked) {
+        throw new Error(
+          `此班次同車廂已無剩餘的${preference === 'WINDOW' ? '靠窗' : '靠走道'}空位`
+        );
+      }
+    }
+
+    usedNewSeatIds.add(picked.Seat_ID);
+
+    await pool
+      .request()
+      .input('Assignment_ID', sql.Int, d.Seat_Assignment.Assignment_ID)
+      .input('New_Seat_ID', sql.Int, picked.Seat_ID)
+      .query(`
+        UPDATE dbo.Seat_Assignment
+        SET Seat_ID = @New_Seat_ID,
+            Assignment_Mode = 'MANUAL',
+            Assigned_At = SYSDATETIME()
+        WHERE Assignment_ID = @Assignment_ID
+          AND Assignment_Status IN ('HELD', 'CONFIRMED');
+      `);
+
+    changedResults.push({
+      Detail_ID: d.Detail_ID,
+      Old_Seat: `${d.Car_No}車 ${d.Seat_No}`,
+      New_Seat: `${picked.Car_No}車 ${picked.Seat_No}`,
+    });
+  }
+
+  const updatedReservation = await getReservationById(reservationId);
+  return { reservation: updatedReservation, changes: changedResults };
+}
+
 // ===== 8. 營運統計儀表板（真實查詢 Azure SQL 32,000+ 筆資料） =====
 async function getAnalyticsSummary({ minTicketHaving = 1 } = {}) {
   const pool = await getPool();
@@ -1155,5 +1247,6 @@ module.exports = {
   getReservationById,
   payReservation,
   cancelReservation,
+  changeReservationSeat,
   getAnalyticsSummary,
 };

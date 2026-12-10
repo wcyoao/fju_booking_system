@@ -255,6 +255,38 @@ function analyzeConversation(userQuestion, history = [], availableDates = []) {
     return { intent: 'MY_ORDERS' };
   }
 
+  // 更換座位意圖（例如：「那我要靠走道的」、「幫我換靠窗」、「訂單 #3607 改座位到 2C」）
+  const hasChangeSeatPhrase =
+    /(換座位|改座位|換位|改位|換成靠窗|換成靠走道|換靠窗|換靠走道|改靠窗|改靠走道)/.test(q) ||
+    (/(我要|想要|改成|換成|幫我換|幫我改)/.test(q) &&
+      /(靠窗|靠走道|走道|\b\d{1,2}[A-Da-d]\b)/.test(q) &&
+      !/(幫我訂|我要訂|幫我買|我要買|查|找|班次)/.test(q));
+
+  if (hasChangeSeatPhrase) {
+    const resIdMatch = q.match(/#?\b(\d{4,})\b/);
+    let targetResId = resIdMatch ? Number(resIdMatch[1]) : null;
+    if (!targetResId && Array.isArray(history)) {
+      const reversed = [...history].reverse();
+      for (const h of reversed) {
+        const m = String(h?.text || '').match(/#(\d{3,})/);
+        if (m) {
+          targetResId = Number(m[1]);
+          break;
+        }
+      }
+    }
+    const seatNoMatch = q.match(/\b(\d{1,2}[A-Da-d])\b/);
+    const preference = q.includes('靠窗') ? 'WINDOW' : q.includes('走道') ? 'AISLE' : null;
+    return {
+      intent: 'CHANGE_SEAT',
+      slots: {
+        reservationId: targetResId,
+        preference: preference || 'AISLE',
+        seatNo: seatNoMatch ? seatNoMatch[1].toUpperCase() : null,
+      },
+    };
+  }
+
   // 先解析本輪抽取的條件
   const curStations = extractStations(q);
   const curDate = extractDate(q, refYear);
@@ -460,6 +492,61 @@ async function tryHandleBookingAction({ userQuestion, history = [], currentUser 
         `\n\n您可切換至上方「**訂單管理與退票**」分頁辦理線上付款、檢視電子車票或退票。`,
       sources: ['訂單查詢系統'],
       showOrdersLink: true,
+    };
+  }
+
+  // 2B. 更換已訂位之座位（真實更新 Azure SQL Seat_Assignment）
+  if (analysis.intent === 'CHANGE_SEAT') {
+    if (!currentUser) {
+      return {
+        handled: true,
+        reply: '請先登入會員後，我才能幫您修改名下訂單的座位喔！',
+        sources: ['線上訂位系統'],
+        requireLogin: true,
+      };
+    }
+
+    let targetResId = analysis.slots.reservationId;
+    if (!targetResId) {
+      const myOrders = await thsrService.listReservations({ usersId: currentUser.Users_ID });
+      const latestEditable = myOrders.find(
+        (o) => o.Raw_Reservation_Status === 'PENDING' || o.Raw_Reservation_Status === 'PAID'
+      );
+      if (latestEditable) targetResId = latestEditable.Reservation_ID;
+    }
+
+    if (!targetResId) {
+      return {
+        handled: true,
+        reply: '查無您名下可更換座位的有效訂單，請先建立訂位或提供訂位代號（例如：#3607）。',
+        sources: ['線上訂位系統'],
+      };
+    }
+
+    const { reservation, changes } = await thsrService.changeReservationSeat(
+      targetResId,
+      currentUser.Users_ID,
+      {
+        preference: analysis.slots.preference,
+        seatNo: analysis.slots.seatNo,
+      }
+    );
+
+    const changeLines = changes.map((c) => `• ${c.Old_Seat} → **${c.New_Seat}**`);
+    const prefLabel = analysis.slots.seatNo
+      ? `指定座位 ${analysis.slots.seatNo}`
+      : analysis.slots.preference === 'WINDOW'
+      ? '靠窗座位'
+      : '靠走道座位';
+
+    return {
+      handled: true,
+      reply:
+        `已成功在資料庫為您更新訂單 **#${reservation.Reservation_ID}** 的座位（${prefLabel}）！✅\n` +
+        changeLines.join('\n') +
+        `\n\n請點擊下方按鈕前往「訂單管理與退票」確認最新座位並完成付款！`,
+      sources: ['線上訂位系統'],
+      bookingResult: reservation,
     };
   }
 
