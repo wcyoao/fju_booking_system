@@ -61,7 +61,6 @@ function switchTab(tabId) {
   });
 
   if (tabId === 'tab-orders') loadOrders();
-  if (tabId === 'tab-analytics') loadAnalytics();
 }
 
 navTabs.forEach((btn) => {
@@ -1084,83 +1083,7 @@ function openQrModal(resObj, detail) {
   qrModal?.classList.remove('hidden');
 }
 
-// ===== TAB 3: 營運統計 =====
-document.getElementById('refreshAnalyticsBtn')?.addEventListener('click', loadAnalytics);
-document.getElementById('havingInput')?.addEventListener('change', loadAnalytics);
-
-async function loadAnalytics() {
-  const minTicketHaving = document.getElementById('havingInput')?.value || 1;
-  try {
-    const res = await fetch(
-      `/api/analytics/summary?minTicketHaving=${encodeURIComponent(minTicketHaving)}`
-    );
-    const data = await res.json();
-    if (!res.ok || !data.ok) throw new Error(data.message || '載入統計失敗');
-
-    const k = data.kpis;
-    document.getElementById('kpiCardsGrid').innerHTML = `
-      <div class="kpi-box"><div class="kpi-label">總訂位筆數</div><div class="kpi-val">${k.Total_Reservations} 筆</div></div>
-      <div class="kpi-box"><div class="kpi-label">有效車票張數</div><div class="kpi-val">${k.Active_Tickets} 張</div></div>
-      <div class="kpi-box"><div class="kpi-label">實收票款營收</div><div class="kpi-val">NT$ ${k.Paid_Revenue.toLocaleString()}</div></div>
-      <div class="kpi-box"><div class="kpi-label">平均單張票價</div><div class="kpi-val">NT$ ${k.Avg_Ticket_Fare.toLocaleString()}</div></div>
-      <div class="kpi-box"><div class="kpi-label">最高 / 最低票價</div><div class="kpi-val">NT$ ${k.Max_Ticket_Fare} / ${k.Min_Ticket_Fare}</div></div>
-      <div class="kpi-box"><div class="kpi-label">退票手續費 / 累計退款</div><div class="kpi-val">NT$ ${k.Cancellation_Fee_Income} / ${k.Total_Refunded}</div></div>
-    `;
-
-    document.getElementById('stationStatsTableWrap').innerHTML = data.stationStats.length
-      ? `<table class="data-table">
-          <thead><tr><th>起程站</th><th>票數</th><th>總營收</th><th>平均票價</th></tr></thead>
-          <tbody>
-            ${data.stationStats
-              .map(
-                (s) =>
-                  `<tr><td><strong>${escapeHtml(s.Station_Name)}</strong></td><td>${
-                    s.Ticket_Count
-                  } 張</td><td>NT$ ${s.Total_Revenue.toLocaleString()}</td><td>NT$ ${s.Avg_Fare.toLocaleString()}</td></tr>`
-              )
-              .join('')}
-          </tbody>
-        </table>`
-      : '<p class="muted">尚無有效訂票資料</p>';
-
-    document.getElementById('trainStatsTableWrap').innerHTML = data.trainStats.length
-      ? `<table class="data-table">
-          <thead><tr><th>車次</th><th>票數</th><th>總營收</th><th>最高 / 最低票價</th></tr></thead>
-          <tbody>
-            ${data.trainStats
-              .map(
-                (t) =>
-                  `<tr><td><strong>${escapeHtml(
-                    t.Train_No
-                  )}</strong></td><td>${t.Active_Tickets} 張</td><td>NT$ ${t.Revenue.toLocaleString()}</td><td>NT$ ${
-                    t.Max_Fare
-                  } / ${t.Min_Fare}</td></tr>`
-              )
-              .join('')}
-          </tbody>
-        </table>`
-      : `<p class="muted">無符合最少 ${escapeHtml(minTicketHaving)} 張票數條件的車次</p>`;
-
-    const maxPaxCount = Math.max(1, ...data.passengerTypeStats.map((p) => p.Count));
-    document.getElementById('paxTypeBarsWrap').innerHTML = data.passengerTypeStats
-      .map((p) => {
-        const pct = Math.round((p.Count / maxPaxCount) * 100);
-        return `
-          <div>
-            <div class="bar-item-head">
-              <strong>${escapeHtml(p.Label)}</strong>
-              <span>${p.Count} 張｜NT$ ${p.Revenue.toLocaleString()}</span>
-            </div>
-            <div class="bar-track"><div class="bar-fill" style="width:${pct}%"></div></div>
-          </div>`;
-      })
-      .join('');
-  } catch (err) {
-    showToast(err.message, true);
-  }
-}
-
-// ===== TAB 4: AI 智慧客服 =====
+// ===== TAB 3: AI 智慧客服 =====
 const aiBadge = document.getElementById('aiBadge');
 const chatMessages = document.getElementById('chatMessages');
 const chatForm = document.getElementById('chatForm');

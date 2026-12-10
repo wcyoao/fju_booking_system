@@ -35,7 +35,6 @@
       <div class="container nav-tabs">
         <button type="button" class="nav-tab active" data-tab="tab-booking">車次查詢與訂票</button>
         <button type="button" class="nav-tab" data-tab="tab-orders">訂單管理與退票</button>
-        <button type="button" class="nav-tab" data-tab="tab-analytics">營運統計</button>
         <button type="button" class="nav-tab" data-tab="tab-ai">AI 智慧客服</button>
         <button type="button" class="nav-tab" data-tab="tab-project">關於本專題</button>
       </div>
@@ -211,49 +210,7 @@
       <div id="ordersListContainer" class="orders-stack"></div>
     </section>
 
-    <!-- ==================== TAB 3: 營運統計 ==================== -->
-    <section id="tab-analytics" class="tab-panel">
-      <div class="card">
-        <div class="section-head">
-          <div>
-            <h2>營運數據總覽</h2>
-            <p class="muted">即時統計各車站載客量、熱門班次與票種銷售概況</p>
-          </div>
-          <button id="refreshAnalyticsBtn" type="button" class="btn-outline-sm">更新數據</button>
-        </div>
-
-        <div id="kpiCardsGrid" class="kpi-grid"></div>
-      </div>
-
-      <div class="analytics-two-col">
-        <div class="card">
-          <div class="section-head">
-            <h3>各起程站訂票與營收排行</h3>
-          </div>
-          <div id="stationStatsTableWrap"></div>
-        </div>
-
-        <div class="card">
-          <div class="section-head">
-            <h3>熱門車次排行</h3>
-            <div class="having-control">
-              <label for="havingInput">最少票數篩選：</label>
-              <input id="havingInput" type="number" min="1" max="20" value="1" />
-            </div>
-          </div>
-          <div id="trainStatsTableWrap"></div>
-        </div>
-      </div>
-
-      <div class="card">
-        <div class="section-head">
-          <h3>各票種銷售分佈</h3>
-        </div>
-        <div id="paxTypeBarsWrap" class="bars-list"></div>
-      </div>
-    </section>
-
-    <!-- ==================== TAB 4: AI 智慧客服 ==================== -->
+    <!-- ==================== TAB 3: AI 智慧客服 ==================== -->
     <section id="tab-ai" class="tab-panel">
       <div class="card chat-card">
         <div class="chat-header">
