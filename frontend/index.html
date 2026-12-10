@@ -19,10 +19,13 @@
       </div>
 
       <div class="topbar-actions">
-        <div class="user-switcher">
-          <label for="currentUserSelect">會員：</label>
-          <select id="currentUserSelect" aria-label="切換會員"></select>
-          <button id="openNewUserBtn" type="button" class="btn-ghost-sm">+ 註冊會員</button>
+        <div id="authGuestBar" class="auth-bar">
+          <button id="openLoginBtn" type="button" class="btn-ghost-sm">會員登入</button>
+          <button id="openRegisterBtn" type="button" class="btn-primary btn-sm">免費註冊</button>
+        </div>
+        <div id="authMemberBar" class="auth-bar hidden">
+          <span id="currentUserGreeting" class="user-greeting"></span>
+          <button id="logoutBtn" type="button" class="btn-ghost-sm">登出</button>
         </div>
       </div>
     </div>
@@ -189,13 +192,6 @@
 
         <div class="filter-bar">
           <div class="field-inline">
-            <label for="orderScopeSelect">顯示範圍：</label>
-            <select id="orderScopeSelect">
-              <option value="all">全部訂單</option>
-              <option value="mine">僅我的訂單</option>
-            </select>
-          </div>
-          <div class="field-inline">
             <label for="orderStatusFilter">訂單狀態：</label>
             <select id="orderStatusFilter">
               <option value="">全部狀態</option>
@@ -359,33 +355,62 @@
     </section>
   </main>
 
-  <!-- 註冊新會員彈窗 -->
-  <div id="userModal" class="modal-backdrop hidden">
+  <!-- 會員登入 / 註冊彈窗 -->
+  <div id="authModal" class="modal-backdrop hidden">
     <div class="modal-card">
-      <div class="section-head">
-        <h3>註冊新會員</h3>
-        <button id="closeUserModalBtn" type="button" class="btn-close">✕</button>
+      <div class="section-head" style="margin-bottom:12px;">
+        <div class="auth-mode-tabs">
+          <button type="button" id="switchToLoginTab" class="auth-mode-tab active">會員登入</button>
+          <button type="button" id="switchToRegisterTab" class="auth-mode-tab">註冊新會員</button>
+        </div>
+        <button id="closeAuthModalBtn" type="button" class="btn-close">✕</button>
       </div>
-      <form id="newUserForm" class="modal-form">
+
+      <div id="authModalError" class="auth-error hidden"></div>
+
+      <!-- 登入表單 -->
+      <form id="loginForm" class="modal-form">
         <div class="field">
-          <label>會員帳號 *</label>
-          <input id="newUserAccount" type="text" placeholder="請輸入英文或數字帳號" required />
+          <label for="loginAccount">會員帳號或電子信箱 *</label>
+          <input id="loginAccount" type="text" placeholder="請輸入帳號或 Email" autocomplete="username" required />
         </div>
         <div class="field">
-          <label>真實姓名 *</label>
-          <input id="newUserName" type="text" placeholder="例如：張雅筑" required />
-        </div>
-        <div class="field">
-          <label>電子信箱</label>
-          <input id="newUserEmail" type="email" placeholder="example@email.com" />
-        </div>
-        <div class="field">
-          <label>聯絡手機</label>
-          <input id="newUserPhone" type="text" placeholder="0918-123-456" />
+          <label for="loginPassword">密碼 *</label>
+          <input id="loginPassword" type="password" placeholder="請輸入密碼" autocomplete="current-password" required />
         </div>
         <div class="modal-actions">
-          <button type="button" id="cancelUserModalBtn" class="btn-outline-sm">取消</button>
-          <button type="submit" class="btn-primary">完成註冊</button>
+          <button type="submit" id="loginSubmitBtn" class="btn-primary btn-block">登入</button>
+        </div>
+      </form>
+
+      <!-- 註冊表單 -->
+      <form id="registerForm" class="modal-form hidden">
+        <div class="field">
+          <label for="regAccount">會員帳號 *</label>
+          <input id="regAccount" type="text" placeholder="請輸入英文或數字帳號" autocomplete="username" required />
+        </div>
+        <div class="field">
+          <label for="regPassword">設定密碼（至少 4 碼）*</label>
+          <input id="regPassword" type="password" placeholder="請設定密碼" autocomplete="new-password" minlength="4" required />
+        </div>
+        <div class="field">
+          <label for="regPasswordConfirm">確認密碼 *</label>
+          <input id="regPasswordConfirm" type="password" placeholder="請再次輸入密碼" autocomplete="new-password" minlength="4" required />
+        </div>
+        <div class="field">
+          <label for="regName">真實姓名 *</label>
+          <input id="regName" type="text" placeholder="例如：張雅筑" required />
+        </div>
+        <div class="field">
+          <label for="regEmail">電子信箱 *</label>
+          <input id="regEmail" type="email" placeholder="example@email.com" required />
+        </div>
+        <div class="field">
+          <label for="regPhone">聯絡手機</label>
+          <input id="regPhone" type="text" placeholder="0918-123-456" />
+        </div>
+        <div class="modal-actions">
+          <button type="submit" id="registerSubmitBtn" class="btn-primary btn-block">完成註冊並登入</button>
         </div>
       </form>
     </div>

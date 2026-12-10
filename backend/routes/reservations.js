@@ -1,14 +1,18 @@
 const express = require('express');
 const thsrService = require('../services/thsrService');
+const { requireAuth } = require('../utils/auth');
 
 const router = express.Router();
 
-// GET /api/reservations - 查詢訂單列表（可篩選 usersId / reservationId / status）
+// 所有訂位查詢、建立、付款與退票皆須登入會員，且僅能操作本人的訂單
+router.use(requireAuth);
+
+// GET /api/reservations - 查詢目前登入會員的訂單列表
 router.get('/', async (req, res) => {
   try {
-    const { usersId, reservationId, status } = req.query;
+    const { reservationId, status } = req.query;
     const reservations = await thsrService.listReservations({
-      usersId,
+      usersId: req.user.Users_ID,
       reservationId,
       status,
     });
@@ -18,29 +22,34 @@ router.get('/', async (req, res) => {
   }
 });
 
-// GET /api/reservations/:id - 查詢單筆訂單完整關聯明細
+// GET /api/reservations/:id - 查詢本人單筆訂單完整明細
 router.get('/:id', async (req, res) => {
   try {
+    await thsrService.verifyReservationOwner(req.params.id, req.user.Users_ID);
     const reservation = await thsrService.getReservationById(req.params.id);
     res.json({ ok: true, reservation });
   } catch (err) {
-    res.status(404).json({ ok: false, message: err.message });
+    res.status(403).json({ ok: false, message: err.message });
   }
 });
 
-// POST /api/reservations - 建立新訂位（含區間選位與防超賣）
+// POST /api/reservations - 建立新訂位（強制綁定 req.user.Users_ID）
 router.post('/', async (req, res) => {
   try {
-    const reservation = await thsrService.createReservation(req.body || {});
+    const reservation = await thsrService.createReservation({
+      ...(req.body || {}),
+      usersId: req.user.Users_ID,
+    });
     res.status(201).json({ ok: true, reservation });
   } catch (err) {
     res.status(400).json({ ok: false, message: err.message });
   }
 });
 
-// POST /api/reservations/:id/pay - 線上付款並開立 QR Code 電子車票
+// POST /api/reservations/:id/pay - 線上付款並開立電子車票
 router.post('/:id/pay', async (req, res) => {
   try {
+    await thsrService.verifyReservationOwner(req.params.id, req.user.Users_ID);
     const reservation = await thsrService.payReservation(req.params.id, req.body || {});
     res.json({ ok: true, reservation });
   } catch (err) {
@@ -48,9 +57,10 @@ router.post('/:id/pay', async (req, res) => {
   }
 });
 
-// POST /api/reservations/:id/cancel - 辦理單張部分退票或整筆退票與退款
+// POST /api/reservations/:id/cancel - 辦理單張部分退票或整筆退票
 router.post('/:id/cancel', async (req, res) => {
   try {
+    await thsrService.verifyReservationOwner(req.params.id, req.user.Users_ID);
     const reservation = await thsrService.cancelReservation(req.params.id, req.body || {});
     res.json({ ok: true, reservation });
   } catch (err) {

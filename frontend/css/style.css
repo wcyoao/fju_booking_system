@@ -1304,6 +1304,64 @@ code {
   color: #6b7280;
 }
 
+.auth-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.user-greeting {
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: #f8fafc;
+}
+
+.btn-sm {
+  padding: 6px 13px;
+  font-size: 0.84rem;
+}
+
+.auth-mode-tabs {
+  display: flex;
+  gap: 6px;
+}
+
+.auth-mode-tab {
+  background: #f3f4f6;
+  color: #4b5563;
+  border: none;
+  border-radius: 7px;
+  padding: 7px 14px;
+  font-size: 0.9rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.auth-mode-tab.active {
+  background: #e65c00;
+  color: #ffffff;
+}
+
+.auth-error {
+  background: #fef2f2;
+  color: #b91c1c;
+  border: 1px solid #fecaca;
+  border-radius: 8px;
+  padding: 9px 12px;
+  font-size: 0.86rem;
+  margin-bottom: 12px;
+}
+
+.login-prompt-card {
+  text-align: center;
+  padding: 36px 20px;
+}
+
+.login-prompt-card p {
+  color: #4b5563;
+  margin-bottom: 16px;
+}
+
 .qr-ticket-visual {
   border: 2px dashed #e65c00;
   border-radius: 10px;

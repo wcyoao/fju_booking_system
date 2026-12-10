@@ -101,35 +101,60 @@ async function listUsers() {
   return res.recordset;
 }
 
-async function createOrLoginUser({ account, name, email, phone }) {
-  const cleanAcc = String(account || '').trim();
-  if (!cleanAcc) throw new Error('請輸入會員帳號');
-
+async function getUserById(usersId) {
   const pool = await getPool();
-  const existing = await pool
+  const res = await pool
     .request()
-    .input('Account', sql.NVarChar(50), cleanAcc)
+    .input('Users_ID', sql.Int, Number(usersId))
     .query(`
       SELECT Users_ID, Account, Name, Email, Phone, Created_At, Account_Status
       FROM dbo.Users
-      WHERE Account = @Account;
+      WHERE Users_ID = @Users_ID;
+    `);
+  if (res.recordset.length === 0) throw new Error('找不到此會員帳號');
+  const user = res.recordset[0];
+  if (user.Account_Status !== 'ACTIVE') throw new Error('此帳號已被停用');
+  return user;
+}
+
+async function registerUser({ account, password, name, email, phone }) {
+  const cleanAcc = String(account || '').trim();
+  const cleanPwd = String(password || '');
+  const cleanName = String(name || '').trim();
+  const cleanEmail = String(email || '').trim();
+  const cleanPhone = String(phone || '').trim();
+
+  if (!cleanAcc) throw new Error('請輸入會員帳號');
+  if (cleanPwd.length < 4) throw new Error('密碼長度至少需要 4 個字元');
+  if (!cleanName) throw new Error('請輸入真實姓名');
+  if (!cleanEmail || !cleanEmail.includes('@')) throw new Error('請輸入有效的電子信箱');
+
+  const pool = await getPool();
+
+  const dupCheck = await pool
+    .request()
+    .input('Account', sql.NVarChar(50), cleanAcc)
+    .input('Email', sql.NVarChar(100), cleanEmail)
+    .query(`
+      SELECT Account, Email FROM dbo.Users
+      WHERE Account = @Account OR Email = @Email;
     `);
 
-  if (existing.recordset.length > 0) {
-    return existing.recordset[0];
+  if (dupCheck.recordset.length > 0) {
+    const hit = dupCheck.recordset[0];
+    if (hit.Account.toLowerCase() === cleanAcc.toLowerCase()) {
+      throw new Error('此會員帳號已被註冊，請換一個帳號');
+    }
+    throw new Error('此電子信箱已被註冊，請直接登入或更換信箱');
   }
-
-  const cleanName = String(name || cleanAcc).trim();
-  const cleanEmail = String(email || `${cleanAcc}@fju.edu.tw`).trim();
-  const cleanPhone = String(phone || '0900-000-000').trim();
 
   const inserted = await pool
     .request()
     .input('Account', sql.NVarChar(50), cleanAcc)
-    .input('Password', sql.NVarChar(255), 'hashed_member_password')
+    .input('Password', sql.NVarChar(255), cleanPwd)
     .input('Name', sql.NVarChar(50), cleanName)
     .input('Email', sql.NVarChar(100), cleanEmail)
-    .input('Phone', sql.VarChar(20), cleanPhone)
+    .input('Phone', sql.VarChar(20), cleanPhone || null)
     .query(`
       INSERT INTO dbo.Users (Account, Password, Name, Email, Phone, Created_At, Account_Status)
       OUTPUT INSERTED.Users_ID, INSERTED.Account, INSERTED.Name, INSERTED.Email, INSERTED.Phone, INSERTED.Created_At, INSERTED.Account_Status
@@ -138,14 +163,14 @@ async function createOrLoginUser({ account, name, email, phone }) {
 
   const newUser = inserted.recordset[0];
 
-  // 順手為新會員建立本人為第一筆常用乘客
+  // 自動建立本人為第一筆常用乘客
   const syntheticId = `A${String(100000000 + newUser.Users_ID * 137).slice(0, 9)}`;
   await pool
     .request()
     .input('Users_ID', sql.Int, newUser.Users_ID)
     .input('Name', sql.NVarChar(50), newUser.Name)
     .input('ID_Number', sql.VarChar(10), syntheticId)
-    .input('Phone', sql.VarChar(20), newUser.Phone)
+    .input('Phone', sql.VarChar(20), newUser.Phone || '0900-000-000')
     .input('Passenger_Type', sql.VarChar(20), 'ADULT')
     .query(`
       INSERT INTO dbo.Passenger (Users_ID, Name, ID_Number, Phone, Passenger_Type)
@@ -153,6 +178,62 @@ async function createOrLoginUser({ account, name, email, phone }) {
     `);
 
   return newUser;
+}
+
+async function loginUser({ account, password }) {
+  const identifier = String(account || '').trim();
+  const pwd = String(password || '');
+  if (!identifier || !pwd) {
+    throw new Error('請輸入帳號與密碼');
+  }
+
+  const pool = await getPool();
+  const res = await pool
+    .request()
+    .input('Identifier', sql.NVarChar(100), identifier)
+    .query(`
+      SELECT Users_ID, Account, Password, Name, Email, Phone, Created_At, Account_Status
+      FROM dbo.Users
+      WHERE Account = @Identifier OR Email = @Identifier;
+    `);
+
+  if (res.recordset.length === 0) {
+    throw new Error('帳號或密碼錯誤');
+  }
+
+  const row = res.recordset[0];
+  if (row.Account_Status !== 'ACTIVE') {
+    throw new Error('此會員帳號已停用，請聯繫客服');
+  }
+
+  // 直接明碼比對（另支援系統內建假雜湊測試帳號 user01~user30 使用 demo1234 登入）
+  const isSeededDemoAccount =
+    typeof row.Password === 'string' &&
+    row.Password.startsWith('$2b$12$FakeHashForDemoOnly');
+  const passwordMatched =
+    row.Password === pwd || (isSeededDemoAccount && pwd === 'demo1234');
+
+  if (!passwordMatched) {
+    throw new Error('帳號或密碼錯誤');
+  }
+
+  const { Password, ...safeUser } = row;
+  return safeUser;
+}
+
+async function verifyReservationOwner(reservationId, usersId) {
+  const pool = await getPool();
+  const res = await pool
+    .request()
+    .input('Reservation_ID', sql.Int, Number(reservationId))
+    .query(`SELECT Users_ID FROM dbo.Reservation WHERE Reservation_ID = @Reservation_ID;`);
+
+  if (res.recordset.length === 0) {
+    throw new Error(`找不到訂位代號 #${reservationId}`);
+  }
+  if (res.recordset[0].Users_ID !== Number(usersId)) {
+    throw new Error('無權限存取或操作其他會員的訂位紀錄');
+  }
 }
 
 async function listPassengers(usersId) {
@@ -1058,7 +1139,10 @@ module.exports = {
   calculateFare,
   listStations,
   listUsers,
-  createOrLoginUser,
+  getUserById,
+  registerUser,
+  loginUser,
+  verifyReservationOwner,
   listPassengers,
   addPassenger,
   searchTrainRuns,

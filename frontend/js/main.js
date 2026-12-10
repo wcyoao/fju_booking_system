@@ -1,3 +1,5 @@
+const AUTH_TOKEN_KEY = 'thsr_auth_token';
+
 // ===== 全域狀態 =====
 const state = {
   stations: [],
@@ -8,8 +10,8 @@ const state = {
     SENIOR: { label: '敬老票 (5折)', rate: 0.5 },
     DISABLED: { label: '愛心票 (5折)', rate: 0.5 },
   },
-  users: [],
-  currentUserId: null,
+  token: localStorage.getItem(AUTH_TOKEN_KEY) || null,
+  currentUser: null,
   savedPassengers: [],
   lastSearchRuns: [],
   selectedRun: null,
@@ -17,6 +19,14 @@ const state = {
   pickedSeatIds: [],
   draftPassengers: [],
 };
+
+function authFetch(url, options = {}) {
+  const headers = { ...(options.headers || {}) };
+  if (state.token) {
+    headers.Authorization = `Bearer ${state.token}`;
+  }
+  return fetch(url, { ...options, headers });
+}
 
 function escapeHtml(text) {
   return String(text ?? '')
@@ -58,7 +68,7 @@ navTabs.forEach((btn) => {
   btn.addEventListener('click', () => switchTab(btn.dataset.tab));
 });
 
-// ===== 初始化車站與會員 =====
+// ===== 初始化車站與會員登入狀態 =====
 async function initApp() {
   const tomorrow = new Date(Date.now() + 86400000);
   const yyyy = tomorrow.getFullYear();
@@ -68,12 +78,8 @@ async function initApp() {
   if (dateInput) dateInput.value = `${yyyy}-${mm}-${dd}`;
 
   try {
-    const [stRes, userRes] = await Promise.all([
-      fetch('/api/stations'),
-      fetch('/api/users'),
-    ]);
+    const stRes = await fetch('/api/stations');
     const stData = await stRes.json();
-    const userData = await userRes.json();
 
     if (stData.ok) {
       state.stations = stData.stations;
@@ -89,16 +95,63 @@ async function initApp() {
       renderStationDropdowns();
     }
 
-    if (userData.ok && userData.users.length > 0) {
-      state.users = userData.users;
-      state.currentUserId = userData.users[0].Users_ID;
-      renderUserSelect();
-      await loadCurrentUsersPassengers();
-    }
-
+    await restoreAuthSession();
     await runTrainSearch();
   } catch (err) {
     showToast('載入資料失敗：' + err.message, true);
+  }
+}
+
+async function restoreAuthSession() {
+  if (!state.token) {
+    renderAuthBar();
+    return;
+  }
+  try {
+    const res = await authFetch('/api/auth/me');
+    const data = await res.json();
+    if (res.ok && data.ok) {
+      state.currentUser = data.user;
+      await loadCurrentUsersPassengers();
+    } else {
+      clearAuthSession();
+    }
+  } catch {
+    clearAuthSession();
+  }
+  renderAuthBar();
+}
+
+function setAuthSession(token, user) {
+  state.token = token;
+  state.currentUser = user;
+  localStorage.setItem(AUTH_TOKEN_KEY, token);
+  renderAuthBar();
+}
+
+function clearAuthSession() {
+  state.token = null;
+  state.currentUser = null;
+  state.savedPassengers = [];
+  localStorage.removeItem(AUTH_TOKEN_KEY);
+  renderAuthBar();
+  renderSavedPassengerChips();
+}
+
+function renderAuthBar() {
+  const guestBar = document.getElementById('authGuestBar');
+  const memberBar = document.getElementById('authMemberBar');
+  const greeting = document.getElementById('currentUserGreeting');
+  if (!guestBar || !memberBar) return;
+
+  if (state.currentUser) {
+    guestBar.classList.add('hidden');
+    memberBar.classList.remove('hidden');
+    greeting.textContent = `您好，${state.currentUser.Name}`;
+  } else {
+    guestBar.classList.remove('hidden');
+    memberBar.classList.add('hidden');
+    greeting.textContent = '';
   }
 }
 
@@ -117,72 +170,147 @@ function renderStationDropdowns() {
   toSel.value = '12'; // 預設左營
 }
 
-function renderUserSelect() {
-  const sel = document.getElementById('currentUserSelect');
-  if (!sel) return;
-  sel.innerHTML = state.users
-    .map((u) => `<option value="${u.Users_ID}">${escapeHtml(u.Name)}</option>`)
-    .join('');
-  if (state.currentUserId) sel.value = String(state.currentUserId);
-}
-
 async function loadCurrentUsersPassengers() {
-  if (!state.currentUserId) return;
-  const res = await fetch(`/api/users/${state.currentUserId}/passengers`);
+  if (!state.currentUser) {
+    state.savedPassengers = [];
+    renderSavedPassengerChips();
+    return;
+  }
+  const res = await authFetch('/api/users/me/passengers');
   const data = await res.json();
-  if (data.ok) {
+  if (res.ok && data.ok) {
     state.savedPassengers = data.passengers;
     renderSavedPassengerChips();
   }
 }
 
-document.getElementById('currentUserSelect')?.addEventListener('change', async (e) => {
-  state.currentUserId = Number(e.target.value);
-  await loadCurrentUsersPassengers();
+// ===== 正式會員登入 / 註冊 / 登出 Modal =====
+const authModal = document.getElementById('authModal');
+const loginForm = document.getElementById('loginForm');
+const registerForm = document.getElementById('registerForm');
+const authModalError = document.getElementById('authModalError');
+const switchToLoginTab = document.getElementById('switchToLoginTab');
+const switchToRegisterTab = document.getElementById('switchToRegisterTab');
+
+function setAuthModalMode(mode) {
+  const isLogin = mode === 'login';
+  switchToLoginTab?.classList.toggle('active', isLogin);
+  switchToRegisterTab?.classList.toggle('active', !isLogin);
+  loginForm?.classList.toggle('hidden', !isLogin);
+  registerForm?.classList.toggle('hidden', isLogin);
+  authModalError?.classList.add('hidden');
+}
+
+function openAuthModal(mode = 'login') {
+  setAuthModalMode(mode);
+  authModal?.classList.remove('hidden');
+}
+
+function closeAuthModal() {
+  authModal?.classList.add('hidden');
+  authModalError?.classList.add('hidden');
+}
+
+function showAuthError(msg) {
+  if (!authModalError) return;
+  authModalError.textContent = msg;
+  authModalError.classList.remove('hidden');
+}
+
+document.getElementById('openLoginBtn')?.addEventListener('click', () => openAuthModal('login'));
+document.getElementById('openRegisterBtn')?.addEventListener('click', () => openAuthModal('register'));
+document.getElementById('closeAuthModalBtn')?.addEventListener('click', closeAuthModal);
+switchToLoginTab?.addEventListener('click', () => setAuthModalMode('login'));
+switchToRegisterTab?.addEventListener('click', () => setAuthModalMode('register'));
+
+document.getElementById('logoutBtn')?.addEventListener('click', () => {
+  clearAuthSession();
+  showToast('您已安全登出會員');
   if (document.getElementById('tab-orders')?.classList.contains('active')) {
     loadOrders();
   }
 });
 
-// ===== 註冊會員 Modal =====
-const userModal = document.getElementById('userModal');
-document.getElementById('openNewUserBtn')?.addEventListener('click', () => {
-  userModal?.classList.remove('hidden');
-});
-document.getElementById('closeUserModalBtn')?.addEventListener('click', () => {
-  userModal?.classList.add('hidden');
-});
-document.getElementById('cancelUserModalBtn')?.addEventListener('click', () => {
-  userModal?.classList.add('hidden');
-});
-document.getElementById('newUserForm')?.addEventListener('submit', async (e) => {
+loginForm?.addEventListener('submit', async (e) => {
   e.preventDefault();
-  const payload = {
-    account: document.getElementById('newUserAccount').value,
-    name: document.getElementById('newUserName').value,
-    email: document.getElementById('newUserEmail').value,
-    phone: document.getElementById('newUserPhone').value,
-  };
+  authModalError?.classList.add('hidden');
+  const btn = document.getElementById('loginSubmitBtn');
+  btn.disabled = true;
+  btn.textContent = '登入中...';
+
   try {
-    const res = await fetch('/api/users/login', {
+    const res = await fetch('/api/auth/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
+      body: JSON.stringify({
+        account: document.getElementById('loginAccount').value,
+        password: document.getElementById('loginPassword').value,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) throw new Error(data.message || '登入失敗');
+
+    setAuthSession(data.token, data.user);
+    await loadCurrentUsersPassengers();
+    closeAuthModal();
+    e.target.reset();
+    showToast(`歡迎回來，${data.user.Name}！`);
+
+    if (document.getElementById('tab-orders')?.classList.contains('active')) {
+      loadOrders();
+    }
+  } catch (err) {
+    showAuthError(err.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '登入';
+  }
+});
+
+registerForm?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  authModalError?.classList.add('hidden');
+
+  const password = document.getElementById('regPassword').value;
+  const confirmPwd = document.getElementById('regPasswordConfirm').value;
+  if (password !== confirmPwd) {
+    showAuthError('兩次輸入的密碼不一致，請重新確認');
+    return;
+  }
+
+  const btn = document.getElementById('registerSubmitBtn');
+  btn.disabled = true;
+  btn.textContent = '註冊中...';
+
+  try {
+    const res = await fetch('/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        account: document.getElementById('regAccount').value,
+        password,
+        name: document.getElementById('regName').value,
+        email: document.getElementById('regEmail').value,
+        phone: document.getElementById('regPhone').value,
+      }),
     });
     const data = await res.json();
     if (!res.ok || !data.ok) throw new Error(data.message || '註冊失敗');
 
-    const uRes = await fetch('/api/users');
-    const uData = await uRes.json();
-    state.users = uData.users || state.users;
-    state.currentUserId = data.user.Users_ID;
-    renderUserSelect();
+    setAuthSession(data.token, data.user);
     await loadCurrentUsersPassengers();
-    userModal?.classList.add('hidden');
+    closeAuthModal();
     e.target.reset();
-    showToast(`歡迎加入，${data.user.Name}！已為您自動登入`);
+    showToast(`註冊成功！歡迎加入，${data.user.Name}`);
+
+    if (document.getElementById('tab-orders')?.classList.contains('active')) {
+      loadOrders();
+    }
   } catch (err) {
-    showToast(err.message, true);
+    showAuthError(err.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '完成註冊並登入';
   }
 });
 
@@ -580,6 +708,11 @@ function renderDraftPassengers() {
 
 document.getElementById('submitReservationBtn')?.addEventListener('click', async () => {
   if (!state.selectedRun) return;
+  if (!state.currentUser) {
+    showToast('請先登入會員後再送出訂位', true);
+    openAuthModal('login');
+    return;
+  }
   const mode = getSelectedAssignmentMode();
 
   if (mode === 'MANUAL' && state.pickedSeatIds.length !== state.draftPassengers.length) {
@@ -607,11 +740,10 @@ document.getElementById('submitReservationBtn')?.addEventListener('click', async
       seatId: mode === 'MANUAL' ? state.pickedSeatIds[idx] : undefined,
     }));
 
-    const res = await fetch('/api/reservations', {
+    const res = await authFetch('/api/reservations', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        usersId: state.currentUserId,
         runId: state.selectedRun.Run_ID,
         fromStationId: state.selectedRun.Boarding_Station_ID,
         toStationId: state.selectedRun.Alighting_Station_ID,
@@ -621,13 +753,17 @@ document.getElementById('submitReservationBtn')?.addEventListener('click', async
       }),
     });
     const data = await res.json();
+    if (res.status === 401) {
+      clearAuthSession();
+      openAuthModal('login');
+      throw new Error(data.message || '請重新登入會員');
+    }
     if (!res.ok || !data.ok) throw new Error(data.message || '訂位失敗');
 
     await loadCurrentUsersPassengers();
     showToast(
       `訂位成功！您的訂位代號為 #${data.reservation.Reservation_ID}，請於期限內完成付款`
     );
-    document.getElementById('orderScopeSelect').value = 'all';
     document.getElementById('orderStatusFilter').value = '';
     document.getElementById('orderIdSearchInput').value = '';
     switchTab('tab-orders');
@@ -656,7 +792,6 @@ const SEAT_STATUS_LABELS = {
 };
 
 document.getElementById('refreshOrdersBtn')?.addEventListener('click', loadOrders);
-document.getElementById('orderScopeSelect')?.addEventListener('change', loadOrders);
 document.getElementById('orderStatusFilter')?.addEventListener('change', loadOrders);
 document.getElementById('orderIdSearchBtn')?.addEventListener('click', loadOrders);
 
@@ -664,24 +799,39 @@ async function loadOrders() {
   const container = document.getElementById('ordersListContainer');
   if (!container) return;
 
-  const scope = document.getElementById('orderScopeSelect').value;
+  if (!state.currentUser) {
+    container.innerHTML = `
+      <div class="card login-prompt-card">
+        <p>請先登入會員帳號，即可查看您的訂位紀錄、完成線上付款或辦理退票。</p>
+        <button type="button" id="ordersPromptLoginBtn" class="btn-primary">立即登入 / 註冊</button>
+      </div>`;
+    document.getElementById('ordersPromptLoginBtn')?.addEventListener('click', () => {
+      openAuthModal('login');
+    });
+    return;
+  }
+
   const status = document.getElementById('orderStatusFilter').value;
   const reservationId = document.getElementById('orderIdSearchInput').value.trim();
 
   const qs = new URLSearchParams();
-  if (scope === 'mine' && state.currentUserId) qs.set('usersId', state.currentUserId);
   if (status) qs.set('status', status);
   if (reservationId) qs.set('reservationId', reservationId);
 
-  container.innerHTML = '<div class="card muted">正在載入訂單資料...</div>';
+  container.innerHTML = '<div class="card muted">正在載入您的訂單資料...</div>';
 
   try {
-    const res = await fetch(`/api/reservations?${qs}`);
+    const res = await authFetch(`/api/reservations?${qs}`);
     const data = await res.json();
+    if (res.status === 401) {
+      clearAuthSession();
+      loadOrders();
+      return;
+    }
     if (!res.ok || !data.ok) throw new Error(data.message || '讀取訂單失敗');
 
     if (data.reservations.length === 0) {
-      container.innerHTML = '<div class="card muted">查無符合條件的訂單紀錄。</div>';
+      container.innerHTML = '<div class="card muted">您目前尚無符合條件的訂位紀錄。</div>';
       return;
     }
 
@@ -860,7 +1010,7 @@ async function handlePayOrder(resId) {
   const sel = document.querySelector(`.pay-method-sel[data-res-id="${resId}"]`);
   const paymentMethod = sel ? sel.value : 'CREDIT_CARD';
   try {
-    const res = await fetch(`/api/reservations/${resId}/pay`, {
+    const res = await authFetch(`/api/reservations/${resId}/pay`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ paymentMethod }),
@@ -890,7 +1040,7 @@ async function handleCancelOrder(resId) {
   const reason = reasonInput ? reasonInput.value : '旅客線上退票';
 
   try {
-    const res = await fetch(`/api/reservations/${resId}/cancel`, {
+    const res = await authFetch(`/api/reservations/${resId}/cancel`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ detailIds, reason }),

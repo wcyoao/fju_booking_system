@@ -4,6 +4,7 @@ const express = require('express');
 
 const healthRoutes = require('./routes/health');
 const aiRoutes = require('./routes/ai');
+const authRoutes = require('./routes/auth');
 const stationsRoutes = require('./routes/stations');
 const usersRoutes = require('./routes/users');
 const trainsRoutes = require('./routes/trains');
@@ -20,9 +21,10 @@ app.use(express.urlencoded({ extended: true }));
 app.use(express.static(FRONTEND_DIR));
 app.use('/er-diagram', express.static(ER_DIAGRAM_DIR));
 
-// API 路由（完整對齊 16 張關聯式資料表五大領域）
+// API 路由
 app.use('/api/health', healthRoutes);
 app.use('/api/ai', aiRoutes);
+app.use('/api/auth', authRoutes);
 app.use('/api/stations', stationsRoutes);
 app.use('/api/users', usersRoutes);
 app.use('/api/trains', trainsRoutes);
