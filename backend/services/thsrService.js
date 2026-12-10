@@ -1,113 +1,205 @@
 /**
  * thsrService.js
- * 資料服務抽象層（Repository / Service Layer）
- * 目前預設運行於 Mock 模式（讀寫 thsrStore 16 張記憶體資料表），
- * 待團隊將 SQL 匯入 Azure SQL Database 後，只需在此層切換為 pool.request().query(...)，
- * 前端與 API 路由完全不需修改！
+ * 真實 Azure SQL Database (SQL Server / T-SQL) 資料存取服務層
+ * 直接對接 16 張資料表、3 支 Stored Procedures (sp_CreateReservation / sp_PayReservation / sp_CancelReservation)、
+ * 4 支 Triggers 與 2 個 Views (vw_ReservationSummary / vw_RunSeatOccupancy)。
  */
 
-const {
-  db,
-  seq,
-  PASSENGER_DISCOUNTS,
-  calculateFare,
-  ensureScheduleForDate,
-  getSeatPositionType,
-  isSeatOccupiedInSegment,
-} = require('./thsrStore');
+const { sql, getPool } = require('../config/db');
+
+const PASSENGER_DISCOUNTS = {
+  ADULT: { label: '全票', rate: 1.0 },
+  CHILD: { label: '孩童票 (5折)', rate: 0.5 },
+  SENIOR: { label: '敬老票 (5折)', rate: 0.5 },
+  DISABLED: { label: '愛心票 (5折)', rate: 0.5 },
+};
 
 function getDataMode() {
-  return process.env.DATA_MODE === 'sql' ? 'sql' : 'mock';
+  return 'sql';
 }
 
-function getStationById(stationId) {
-  return db.Station.find((s) => s.Station_ID === Number(stationId)) || null;
+function formatSqlDate(val) {
+  if (!val) return '';
+  if (val instanceof Date) return val.toISOString().slice(0, 10);
+  return String(val).slice(0, 10);
 }
 
-// ===== 1. 車站與票價 =====
+function formatSqlTime(val) {
+  if (!val) return '';
+  if (val instanceof Date) return val.toISOString().slice(11, 16);
+  const str = String(val);
+  const match = str.match(/(\d{2}:\d{2})/);
+  return match ? match[1] : str.slice(0, 5);
+}
+
+function computeMinutesBetween(depHHMM, arrHHMM) {
+  if (!depHHMM || !arrHHMM) return 0;
+  const [dh, dm] = depHHMM.split(':').map(Number);
+  const [ah, am] = arrHHMM.split(':').map(Number);
+  return Math.max(1, ah * 60 + am - (dh * 60 + dm));
+}
+
+function getSeatPositionType(seatNo) {
+  const letter = String(seatNo || '').slice(-1).toUpperCase();
+  if (letter === 'A' || letter === 'D' || letter === 'E') return 'WINDOW';
+  return 'AISLE';
+}
+
+// 與 dbo.sp_CreateReservation 完全一致的票價計算規則
+function calculateFareBySequence(boardingSeq, alightingSeq, passengerType = 'ADULT') {
+  const steps = Math.max(1, Number(alightingSeq) - Number(boardingSeq));
+  const rate = String(passengerType).toUpperCase() === 'ADULT' ? 1.0 : 0.5;
+  return Math.round(steps * 100 * rate);
+}
+
+function calculateFare(fromId, toId, seatClass = 'STANDARD', passengerType = 'ADULT') {
+  const diff = Math.abs(Number(toId) - Number(fromId));
+  return calculateFareBySequence(0, Math.max(1, diff), passengerType);
+}
+
+// ===== 1. 車站與可用日期 =====
 async function listStations() {
-  return [...db.Station].sort((a, b) => a.Station_ID - b.Station_ID);
+  const pool = await getPool();
+  const [stRes, dateRes] = await Promise.all([
+    pool.request().query(`
+      SELECT Station_ID, Station_Name, Station_Code, City
+      FROM dbo.Station
+      ORDER BY Station_ID ASC;
+    `),
+    pool.request().query(`
+      SELECT DISTINCT Travel_Date
+      FROM dbo.Train_Run
+      WHERE Run_Status = 'SCHEDULED'
+      ORDER BY Travel_Date ASC;
+    `),
+  ]);
+
+  return {
+    stations: stRes.recordset,
+    availableDates: dateRes.recordset.map((r) => formatSqlDate(r.Travel_Date)),
+  };
 }
 
 // ===== 2. 會員 (Users) 與常用乘客 (Passenger) =====
 async function listUsers() {
-  return db.Users.map(({ Password, ...safeUser }) => ({
-    ...safeUser,
-    passengerCount: db.Passenger.filter((p) => p.Users_ID === safeUser.Users_ID).length,
-    reservationCount: db.Reservation.filter((r) => r.Users_ID === safeUser.Users_ID).length,
-  }));
+  const pool = await getPool();
+  const res = await pool.request().query(`
+    SELECT
+      u.Users_ID,
+      u.Account,
+      u.Name,
+      u.Email,
+      u.Phone,
+      u.Created_At,
+      u.Account_Status,
+      (SELECT COUNT(*) FROM dbo.Passenger p WHERE p.Users_ID = u.Users_ID) AS passengerCount,
+      (SELECT COUNT(*) FROM dbo.Reservation r WHERE r.Users_ID = u.Users_ID) AS reservationCount
+    FROM dbo.Users u
+    WHERE u.Account_Status = 'ACTIVE'
+    ORDER BY u.Users_ID ASC;
+  `);
+  return res.recordset;
 }
 
 async function createOrLoginUser({ account, name, email, phone }) {
   const cleanAcc = String(account || '').trim();
-  if (!cleanAcc) throw new Error('請輸入會員帳號 (Account)');
+  if (!cleanAcc) throw new Error('請輸入會員帳號');
 
-  let user = db.Users.find((u) => u.Account.toLowerCase() === cleanAcc.toLowerCase());
-  if (!user) {
-    user = {
-      Users_ID: seq.Users_ID++,
-      Account: cleanAcc,
-      Password: 'hashed_password',
-      Name: String(name || cleanAcc).trim(),
-      Email: String(email || `${cleanAcc}@example.com`).trim(),
-      Phone: String(phone || '0900-000-000').trim(),
-      Created_At: new Date().toISOString(),
-      Account_Status: 'ACTIVE',
-    };
-    db.Users.push(user);
+  const pool = await getPool();
+  const existing = await pool
+    .request()
+    .input('Account', sql.NVarChar(50), cleanAcc)
+    .query(`
+      SELECT Users_ID, Account, Name, Email, Phone, Created_At, Account_Status
+      FROM dbo.Users
+      WHERE Account = @Account;
+    `);
 
-    // 自動建立本人為第一筆常用乘客
-    db.Passenger.push({
-      Passenger_ID: ++seq.Passenger_ID,
-      Users_ID: user.Users_ID,
-      Name: user.Name,
-      ID_Number: 'A129999999',
-      Phone: user.Phone,
-      Passenger_Type: 'Adult',
-    });
+  if (existing.recordset.length > 0) {
+    return existing.recordset[0];
   }
 
-  const { Password, ...safeUser } = user;
-  return safeUser;
+  const cleanName = String(name || cleanAcc).trim();
+  const cleanEmail = String(email || `${cleanAcc}@fju.edu.tw`).trim();
+  const cleanPhone = String(phone || '0900-000-000').trim();
+
+  const inserted = await pool
+    .request()
+    .input('Account', sql.NVarChar(50), cleanAcc)
+    .input('Password', sql.NVarChar(255), 'hashed_member_password')
+    .input('Name', sql.NVarChar(50), cleanName)
+    .input('Email', sql.NVarChar(100), cleanEmail)
+    .input('Phone', sql.VarChar(20), cleanPhone)
+    .query(`
+      INSERT INTO dbo.Users (Account, Password, Name, Email, Phone, Created_At, Account_Status)
+      OUTPUT INSERTED.Users_ID, INSERTED.Account, INSERTED.Name, INSERTED.Email, INSERTED.Phone, INSERTED.Created_At, INSERTED.Account_Status
+      VALUES (@Account, @Password, @Name, @Email, @Phone, SYSDATETIME(), 'ACTIVE');
+    `);
+
+  const newUser = inserted.recordset[0];
+
+  // 順手為新會員建立本人為第一筆常用乘客
+  const syntheticId = `A${String(100000000 + newUser.Users_ID * 137).slice(0, 9)}`;
+  await pool
+    .request()
+    .input('Users_ID', sql.Int, newUser.Users_ID)
+    .input('Name', sql.NVarChar(50), newUser.Name)
+    .input('ID_Number', sql.VarChar(10), syntheticId)
+    .input('Phone', sql.VarChar(20), newUser.Phone)
+    .input('Passenger_Type', sql.VarChar(20), 'ADULT')
+    .query(`
+      INSERT INTO dbo.Passenger (Users_ID, Name, ID_Number, Phone, Passenger_Type)
+      VALUES (@Users_ID, @Name, @ID_Number, @Phone, @Passenger_Type);
+    `);
+
+  return newUser;
 }
 
 async function listPassengers(usersId) {
-  return db.Passenger.filter((p) => p.Users_ID === Number(usersId));
+  const pool = await getPool();
+  const res = await pool
+    .request()
+    .input('Users_ID', sql.Int, Number(usersId))
+    .query(`
+      SELECT Passenger_ID, Users_ID, Name, ID_Number, Phone, Passenger_Type
+      FROM dbo.Passenger
+      WHERE Users_ID = @Users_ID
+      ORDER BY Passenger_ID ASC;
+    `);
+  return res.recordset;
 }
 
 async function addPassenger({ usersId, name, idNumber, phone, passengerType }) {
-  const user = db.Users.find((u) => u.Users_ID === Number(usersId));
-  if (!user) throw new Error('找不到對應的會員 (Users_ID)');
-  if (!name || !idNumber) throw new Error('請填寫乘客姓名與身分證字號');
+  const pool = await getPool();
+  const pType = String(passengerType || 'ADULT').toUpperCase();
+  const validType = PASSENGER_DISCOUNTS[pType] ? pType : 'ADULT';
 
-  const pType = PASSENGER_DISCOUNTS[passengerType] ? passengerType : 'Adult';
-  const passenger = {
-    Passenger_ID: ++seq.Passenger_ID,
-    Users_ID: user.Users_ID,
-    Name: String(name).trim(),
-    ID_Number: String(idNumber).trim().toUpperCase(),
-    Phone: String(phone || user.Phone || '').trim(),
-    Passenger_Type: pType,
-  };
-  db.Passenger.push(passenger);
-  return passenger;
+  const res = await pool
+    .request()
+    .input('Users_ID', sql.Int, Number(usersId))
+    .input('Name', sql.NVarChar(50), String(name || '').trim())
+    .input('ID_Number', sql.VarChar(10), String(idNumber || '').trim().toUpperCase().slice(0, 10))
+    .input('Phone', sql.VarChar(20), String(phone || '').trim())
+    .input('Passenger_Type', sql.VarChar(20), validType)
+    .query(`
+      INSERT INTO dbo.Passenger (Users_ID, Name, ID_Number, Phone, Passenger_Type)
+      OUTPUT INSERTED.*
+      VALUES (@Users_ID, @Name, @ID_Number, @Phone, @Passenger_Type);
+    `);
+  return res.recordset[0];
 }
 
-// ===== 3. 車次查詢與區間座位圖 (Train_Run + Train_Stop + Seat + Seat_Assignment) =====
-function computeDurationMinutes(depIso, arrIso) {
-  const diffMs = new Date(arrIso).getTime() - new Date(depIso).getTime();
-  return Math.max(1, Math.round(diffMs / 60000));
-}
-
+// ===== 3. 車次查詢與區間座位圖 =====
 async function searchTrainRuns({
   travelDate,
   fromStationId,
   toStationId,
-  seatClass = 'Standard',
+  seatClass = 'STANDARD',
   departureAfter = '00:00',
 }) {
   const fromId = Number(fromStationId);
   const toId = Number(toStationId);
+  const normalizedClass = String(seatClass || 'STANDARD').toUpperCase();
   if (!travelDate || !fromId || !toId) {
     throw new Error('請選擇乘車日期、起程站與到達站');
   }
@@ -115,740 +207,848 @@ async function searchTrainRuns({
     throw new Error('起程站與到達站不可相同');
   }
 
-  ensureScheduleForDate(travelDate);
+  const pool = await getPool();
 
-  const runsOnDate = db.Train_Run.filter(
-    (r) => r.Travel_Date === travelDate && r.Run_Status === 'SCHEDULED'
-  );
+  // 查詢符合起訖站方向與日期的班次，並計算該艙等在 [Boarding_Sequence, Alighting_Sequence) 的真實剩餘座位數
+  const runsRes = await pool
+    .request()
+    .input('TravelDate', sql.Date, travelDate)
+    .input('FromStationID', sql.Int, fromId)
+    .input('ToStationID', sql.Int, toId)
+    .input('SeatClass', sql.VarChar(20), normalizedClass)
+    .query(`
+      SELECT
+        tr.Run_ID,
+        tr.Train_No,
+        tr.Travel_Date,
+        tr.Run_Status,
+        tr.Car_Count,
+        ts_b.Stop_ID        AS Boarding_Stop_ID,
+        ts_b.Station_ID     AS Boarding_Station_ID,
+        st_b.Station_Name   AS Boarding_Station_Name,
+        ts_b.Stop_Sequence  AS Boarding_Sequence,
+        ts_b.Departure_Time AS Departure_Time,
+        ts_a.Stop_ID        AS Alighting_Stop_ID,
+        ts_a.Station_ID     AS Alighting_Station_ID,
+        st_a.Station_Name   AS Alighting_Station_Name,
+        ts_a.Stop_Sequence  AS Alighting_Sequence,
+        ts_a.Arrival_Time   AS Arrival_Time,
+        (
+          SELECT COUNT(*)
+          FROM dbo.Seat s
+          WHERE s.Run_ID = tr.Run_ID
+            AND s.Seat_Class = @SeatClass
+        ) AS Total_Seats,
+        (
+          SELECT COUNT(*)
+          FROM dbo.Seat s
+          WHERE s.Run_ID = tr.Run_ID
+            AND s.Seat_Class = @SeatClass
+            AND NOT EXISTS (
+              SELECT 1
+              FROM dbo.Seat_Assignment sa
+              INNER JOIN dbo.Reservation_Detail rd ON rd.Detail_ID = sa.Detail_ID
+              WHERE sa.Seat_ID = s.Seat_ID
+                AND sa.Assignment_Status IN ('HELD', 'CONFIRMED')
+                AND rd.Detail_Status = 'ACTIVE'
+                AND ts_b.Stop_Sequence < rd.Alighting_Sequence
+                AND rd.Boarding_Sequence < ts_a.Stop_Sequence
+            )
+        ) AS Available_Seats
+      FROM dbo.Train_Run tr
+      INNER JOIN dbo.Train_Stop ts_b ON ts_b.Run_ID = tr.Run_ID AND ts_b.Station_ID = @FromStationID
+      INNER JOIN dbo.Station st_b    ON st_b.Station_ID = ts_b.Station_ID
+      INNER JOIN dbo.Train_Stop ts_a ON ts_a.Run_ID = tr.Run_ID AND ts_a.Station_ID = @ToStationID
+      INNER JOIN dbo.Station st_a    ON st_a.Station_ID = ts_a.Station_ID
+      WHERE tr.Travel_Date = @TravelDate
+        AND tr.Run_Status = 'SCHEDULED'
+        AND ts_b.Stop_Sequence < ts_a.Stop_Sequence
+      ORDER BY ts_b.Departure_Time ASC;
+    `);
 
-  const results = [];
-  for (const run of runsOnDate) {
-    const stops = db.Train_Stop.filter((s) => s.Run_ID === run.Run_ID).sort(
-      (a, b) => a.Stop_Sequence - b.Stop_Sequence
-    );
-    const bStop = stops.find((s) => s.Station_ID === fromId);
-    const aStop = stops.find((s) => s.Station_ID === toId);
+  const runs = runsRes.recordset;
+  if (runs.length === 0) return [];
 
-    // 必須同方向且起站順序 < 訖站順序
-    if (!bStop || !aStop || bStop.Stop_Sequence >= aStop.Stop_Sequence) continue;
+  // 一次撈取這些班次的停靠站清單
+  const runIds = runs.map((r) => r.Run_ID);
+  const stopsRes = await pool.request().query(`
+    SELECT ts.Run_ID, ts.Stop_ID, ts.Station_ID, s.Station_Name, ts.Stop_Sequence, ts.Arrival_Time, ts.Departure_Time
+    FROM dbo.Train_Stop ts
+    INNER JOIN dbo.Station s ON s.Station_ID = ts.Station_ID
+    WHERE ts.Run_ID IN (${runIds.join(',')})
+    ORDER BY ts.Run_ID, ts.Stop_Sequence ASC;
+  `);
 
-    const depHHMM = bStop.Departure_Time.slice(11, 16);
-    if (departureAfter && depHHMM < departureAfter) continue;
-
-    const classSeats = db.Seat.filter(
-      (s) => s.Run_ID === run.Run_ID && s.Seat_Class === seatClass
-    );
-    const availableSeats = classSeats.filter(
-      (s) => !isSeatOccupiedInSegment(s.Seat_ID, bStop.Stop_Sequence, aStop.Stop_Sequence)
-    );
-
-    const intermediateStops = stops
-      .filter(
-        (s) =>
-          s.Stop_Sequence >= bStop.Stop_Sequence && s.Stop_Sequence <= aStop.Stop_Sequence
-      )
-      .map((s) => ({
-        Stop_ID: s.Stop_ID,
-        Stop_Sequence: s.Stop_Sequence,
-        Station_ID: s.Station_ID,
-        Station_Name: getStationById(s.Station_ID)?.Station_Name,
-        Arrival_Time: s.Arrival_Time.slice(11, 16),
-        Departure_Time: s.Departure_Time.slice(11, 16),
-      }));
-
-    results.push({
-      Run_ID: run.Run_ID,
-      Train_No: run.Train_No,
-      Travel_Date: run.Travel_Date,
-      Run_Status: run.Run_Status,
-      Car_Count: run.Car_Count,
-      Service_Label: run._Service_Label || '一般車次',
-      Direction: fromId < toId ? '南下' : '北上',
-      Boarding_Stop_ID: bStop.Stop_ID,
-      Boarding_Station_ID: fromId,
-      Boarding_Station_Name: getStationById(fromId)?.Station_Name,
-      Boarding_Sequence: bStop.Stop_Sequence,
-      Departure_Time: bStop.Departure_Time.slice(11, 16),
-      Alighting_Stop_ID: aStop.Stop_ID,
-      Alighting_Station_ID: toId,
-      Alighting_Station_Name: getStationById(toId)?.Station_Name,
-      Alighting_Sequence: aStop.Stop_Sequence,
-      Arrival_Time: aStop.Arrival_Time.slice(11, 16),
-      Duration_Minutes: computeDurationMinutes(bStop.Departure_Time, aStop.Arrival_Time),
-      Seat_Class: seatClass,
-      Standard_Adult_Fare: calculateFare(fromId, toId, 'Standard', 'Adult'),
-      Business_Adult_Fare: calculateFare(fromId, toId, 'Business', 'Adult'),
-      Base_Adult_Fare: calculateFare(fromId, toId, seatClass, 'Adult'),
-      Total_Seats: classSeats.length,
-      Available_Seats: availableSeats.length,
-      Stops: intermediateStops,
-    });
+  const stopsByRun = new Map();
+  for (const st of stopsRes.recordset) {
+    if (!stopsByRun.has(st.Run_ID)) stopsByRun.set(st.Run_ID, []);
+    stopsByRun.get(st.Run_ID).push(st);
   }
 
-  results.sort((a, b) => a.Departure_Time.localeCompare(b.Departure_Time));
-  return results;
+  return runs
+    .map((r) => {
+      const depHHMM = formatSqlTime(r.Departure_Time);
+      const arrHHMM = formatSqlTime(r.Arrival_Time);
+      const allStops = stopsByRun.get(r.Run_ID) || [];
+      const segmentStops = allStops
+        .filter(
+          (s) =>
+            s.Stop_Sequence >= r.Boarding_Sequence &&
+            s.Stop_Sequence <= r.Alighting_Sequence
+        )
+        .map((s) => ({
+          Stop_ID: s.Stop_ID,
+          Stop_Sequence: s.Stop_Sequence,
+          Station_ID: s.Station_ID,
+          Station_Name: s.Station_Name,
+          Arrival_Time: formatSqlTime(s.Arrival_Time),
+          Departure_Time: formatSqlTime(s.Departure_Time),
+        }));
+
+      const stopCount = allStops.length;
+      const serviceLabel =
+        stopCount <= 6 ? '直達車' : stopCount <= 9 ? '跳蛙式' : '站站停';
+
+      return {
+        Run_ID: r.Run_ID,
+        Train_No: r.Train_No,
+        Travel_Date: formatSqlDate(r.Travel_Date),
+        Run_Status: r.Run_Status,
+        Car_Count: r.Car_Count,
+        Service_Label: serviceLabel,
+        Direction: fromId < toId ? '南下' : '北上',
+        Boarding_Stop_ID: r.Boarding_Stop_ID,
+        Boarding_Station_ID: r.Boarding_Station_ID,
+        Boarding_Station_Name: r.Boarding_Station_Name,
+        Boarding_Sequence: r.Boarding_Sequence,
+        Departure_Time: depHHMM,
+        Alighting_Stop_ID: r.Alighting_Stop_ID,
+        Alighting_Station_ID: r.Alighting_Station_ID,
+        Alighting_Station_Name: r.Alighting_Station_Name,
+        Alighting_Sequence: r.Alighting_Sequence,
+        Arrival_Time: arrHHMM,
+        Duration_Minutes: computeMinutesBetween(depHHMM, arrHHMM),
+        Seat_Class: normalizedClass,
+        Base_Adult_Fare: calculateFareBySequence(
+          r.Boarding_Sequence,
+          r.Alighting_Sequence,
+          'ADULT'
+        ),
+        Total_Seats: r.Total_Seats,
+        Available_Seats: r.Available_Seats,
+        Stops: segmentStops,
+      };
+    })
+    .filter((r) => !departureAfter || r.Departure_Time >= departureAfter);
 }
 
-async function getRunSeatMap({ runId, fromStationId, toStationId, seatClass = 'Standard' }) {
-  const run = db.Train_Run.find((r) => r.Run_ID === Number(runId));
-  if (!run) throw new Error('找不到該班次 (Run_ID)');
+async function getRunSeatMap({ runId, fromStationId, toStationId, seatClass = 'STANDARD' }) {
+  const pool = await getPool();
+  const normalizedClass = String(seatClass || 'STANDARD').toUpperCase();
 
-  const bStop = db.Train_Stop.find(
-    (s) => s.Run_ID === run.Run_ID && s.Station_ID === Number(fromStationId)
-  );
-  const aStop = db.Train_Stop.find(
-    (s) => s.Run_ID === run.Run_ID && s.Station_ID === Number(toStationId)
-  );
-  if (!bStop || !aStop || bStop.Stop_Sequence >= aStop.Stop_Sequence) {
-    throw new Error('該班次未停靠指定起訖區間');
+  const stopRes = await pool
+    .request()
+    .input('Run_ID', sql.Int, Number(runId))
+    .input('FromStationID', sql.Int, Number(fromStationId))
+    .input('ToStationID', sql.Int, Number(toStationId))
+    .query(`
+      SELECT
+        tr.Run_ID, tr.Train_No, tr.Travel_Date,
+        ts_b.Stop_ID AS Boarding_Stop_ID, ts_b.Stop_Sequence AS Boarding_Sequence,
+        ts_a.Stop_ID AS Alighting_Stop_ID, ts_a.Stop_Sequence AS Alighting_Sequence
+      FROM dbo.Train_Run tr
+      INNER JOIN dbo.Train_Stop ts_b ON ts_b.Run_ID = tr.Run_ID AND ts_b.Station_ID = @FromStationID
+      INNER JOIN dbo.Train_Stop ts_a ON ts_a.Run_ID = tr.Run_ID AND ts_a.Station_ID = @ToStationID
+      WHERE tr.Run_ID = @Run_ID AND ts_b.Stop_Sequence < ts_a.Stop_Sequence;
+    `);
+
+  if (stopRes.recordset.length === 0) {
+    throw new Error('找不到該班次或起訖區間停靠順序無效');
   }
+  const info = stopRes.recordset[0];
 
-  const seats = db.Seat.filter(
-    (s) => s.Run_ID === run.Run_ID && s.Seat_Class === seatClass
-  ).map((s) => ({
-    Seat_ID: s.Seat_ID,
-    Car_No: s.Car_No,
-    Seat_No: s.Seat_No,
-    Seat_Class: s.Seat_Class,
-    Position: getSeatPositionType(s.Seat_No),
-    Occupied: isSeatOccupiedInSegment(
-      s.Seat_ID,
-      bStop.Stop_Sequence,
-      aStop.Stop_Sequence
-    ),
-  }));
+  const seatsRes = await pool
+    .request()
+    .input('Run_ID', sql.Int, info.Run_ID)
+    .input('SeatClass', sql.VarChar(20), normalizedClass)
+    .input('BoardingSeq', sql.Int, info.Boarding_Sequence)
+    .input('AlightingSeq', sql.Int, info.Alighting_Sequence)
+    .query(`
+      SELECT
+        s.Seat_ID,
+        s.Car_No,
+        s.Seat_No,
+        s.Seat_Class,
+        CASE WHEN EXISTS (
+          SELECT 1
+          FROM dbo.Seat_Assignment sa
+          INNER JOIN dbo.Reservation_Detail rd ON rd.Detail_ID = sa.Detail_ID
+          WHERE sa.Seat_ID = s.Seat_ID
+            AND sa.Assignment_Status IN ('HELD', 'CONFIRMED')
+            AND rd.Detail_Status = 'ACTIVE'
+            AND @BoardingSeq < rd.Alighting_Sequence
+            AND rd.Boarding_Sequence < @AlightingSeq
+        ) THEN 1 ELSE 0 END AS Occupied
+      FROM dbo.Seat s
+      WHERE s.Run_ID = @Run_ID
+        AND s.Seat_Class = @SeatClass
+      ORDER BY s.Car_No ASC, LEN(s.Seat_No) ASC, s.Seat_No ASC;
+    `);
 
   return {
-    Run_ID: run.Run_ID,
-    Train_No: run.Train_No,
-    Travel_Date: run.Travel_Date,
-    Seat_Class: seatClass,
-    Boarding_Sequence: bStop.Stop_Sequence,
-    Alighting_Sequence: aStop.Stop_Sequence,
-    Seats: seats,
+    Run_ID: info.Run_ID,
+    Train_No: info.Train_No,
+    Travel_Date: formatSqlDate(info.Travel_Date),
+    Seat_Class: normalizedClass,
+    Boarding_Sequence: info.Boarding_Sequence,
+    Alighting_Sequence: info.Alighting_Sequence,
+    Seats: seatsRes.recordset.map((s) => ({
+      ...s,
+      Position: getSeatPositionType(s.Seat_No),
+      Occupied: Boolean(s.Occupied),
+    })),
   };
 }
 
-// ===== 4. 建立訂位 (Reservation + Reservation_Detail + Seat_Assignment + Reservation_Log) =====
+// ===== 4. 建立訂位（直接呼叫 dbo.sp_CreateReservation + 支援多乘客同筆訂位） =====
+async function resolveOrCreatePassenger(pool, usersId, paxInput) {
+  if (paxInput.passengerId) {
+    const check = await pool
+      .request()
+      .input('Passenger_ID', sql.Int, Number(paxInput.passengerId))
+      .input('Users_ID', sql.Int, Number(usersId))
+      .query(`
+        SELECT Passenger_ID, Passenger_Type
+        FROM dbo.Passenger
+        WHERE Passenger_ID = @Passenger_ID AND Users_ID = @Users_ID;
+      `);
+    if (check.recordset.length > 0) return check.recordset[0];
+  }
+
+  const cleanId = String(paxInput.idNumber || '').trim().toUpperCase().slice(0, 10);
+  const cleanName = String(paxInput.name || '').trim();
+  const rawType = String(paxInput.passengerType || 'ADULT').toUpperCase();
+  const validType = PASSENGER_DISCOUNTS[rawType] ? rawType : 'ADULT';
+
+  if (!cleanName || !cleanId) {
+    throw new Error('每位乘客皆須填寫姓名與身分證字號');
+  }
+
+  // 若同一會員底下已有相同 ID_Number，直接沿用避免撞 UQ_Passenger_Users_ID_Number
+  const dup = await pool
+    .request()
+    .input('Users_ID', sql.Int, Number(usersId))
+    .input('ID_Number', sql.VarChar(10), cleanId)
+    .query(`
+      SELECT Passenger_ID, Passenger_Type
+      FROM dbo.Passenger
+      WHERE Users_ID = @Users_ID AND ID_Number = @ID_Number;
+    `);
+  if (dup.recordset.length > 0) return dup.recordset[0];
+
+  const inserted = await pool
+    .request()
+    .input('Users_ID', sql.Int, Number(usersId))
+    .input('Name', sql.NVarChar(50), cleanName)
+    .input('ID_Number', sql.VarChar(10), cleanId)
+    .input('Phone', sql.VarChar(20), String(paxInput.phone || '').trim())
+    .input('Passenger_Type', sql.VarChar(20), validType)
+    .query(`
+      INSERT INTO dbo.Passenger (Users_ID, Name, ID_Number, Phone, Passenger_Type)
+      OUTPUT INSERTED.Passenger_ID, INSERTED.Passenger_Type
+      VALUES (@Users_ID, @Name, @ID_Number, @Phone, @Passenger_Type);
+    `);
+  return inserted.recordset[0];
+}
+
 async function createReservation({
   usersId,
   runId,
   fromStationId,
   toStationId,
-  seatClass = 'Standard',
-  assignmentMode = 'AUTO', // AUTO | WINDOW | AISLE | MANUAL
+  seatClass = 'STANDARD',
+  assignmentMode = 'AUTO',
   passengers = [],
 }) {
-  const user = db.Users.find((u) => u.Users_ID === Number(usersId));
-  if (!user) throw new Error('找不到訂票會員，請先選擇或登入會員');
-
-  const run = db.Train_Run.find((r) => r.Run_ID === Number(runId));
-  if (!run) throw new Error('找不到指定班次 (Run_ID)');
-
   if (!Array.isArray(passengers) || passengers.length === 0) {
     throw new Error('請至少新增 1 位乘車旅客');
   }
-  if (passengers.length > 10) {
-    throw new Error('單筆訂位最多可預訂 10 位旅客');
+
+  const pool = await getPool();
+  const normalizedClass = String(seatClass || 'STANDARD').toUpperCase();
+
+  // 取得起訖 Stop_ID 與 Stop_Sequence
+  const stopRes = await pool
+    .request()
+    .input('Run_ID', sql.Int, Number(runId))
+    .input('FromStationID', sql.Int, Number(fromStationId))
+    .input('ToStationID', sql.Int, Number(toStationId))
+    .query(`
+      SELECT
+        ts_b.Stop_ID AS Boarding_Stop_ID, ts_b.Stop_Sequence AS Boarding_Sequence,
+        ts_a.Stop_ID AS Alighting_Stop_ID, ts_a.Stop_Sequence AS Alighting_Sequence
+      FROM dbo.Train_Stop ts_b
+      INNER JOIN dbo.Train_Stop ts_a ON ts_a.Run_ID = ts_b.Run_ID
+      WHERE ts_b.Run_ID = @Run_ID
+        AND ts_b.Station_ID = @FromStationID
+        AND ts_a.Station_ID = @ToStationID
+        AND ts_b.Stop_Sequence < ts_a.Stop_Sequence;
+    `);
+
+  if (stopRes.recordset.length === 0) {
+    throw new Error('找不到該班次的起訖停靠站');
+  }
+  const { Boarding_Stop_ID, Boarding_Sequence, Alighting_Stop_ID, Alighting_Sequence } =
+    stopRes.recordset[0];
+
+  // 依據車廂艙等與座位偏好挑選合適 Seat_ID（確保符合指定車廂 STANDARD / BUSINESS 以及靠窗/走道偏好）
+  const seatMap = await getRunSeatMap({
+    runId,
+    fromStationId,
+    toStationId,
+    seatClass: normalizedClass,
+  });
+  const freeSeats = seatMap.Seats.filter((s) => !s.Occupied);
+  if (freeSeats.length < passengers.length) {
+    throw new Error(`此區間剩餘座位不足（需求 ${passengers.length} 席，僅剩 ${freeSeats.length} 席）`);
   }
 
-  const bStop = db.Train_Stop.find(
-    (s) => s.Run_ID === run.Run_ID && s.Station_ID === Number(fromStationId)
-  );
-  const aStop = db.Train_Stop.find(
-    (s) => s.Run_ID === run.Run_ID && s.Station_ID === Number(toStationId)
-  );
-  if (!bStop || !aStop || bStop.Stop_Sequence >= aStop.Stop_Sequence) {
-    throw new Error('起訖站停靠順序無效');
-  }
-
-  // 取得此區間目前所有可用座位（Transaction 防超賣核心檢查）
-  const candidateSeats = db.Seat.filter(
-    (s) =>
-      s.Run_ID === run.Run_ID &&
-      s.Seat_Class === seatClass &&
-      !isSeatOccupiedInSegment(s.Seat_ID, bStop.Stop_Sequence, aStop.Stop_Sequence)
-  );
-
-  if (candidateSeats.length < passengers.length) {
-    throw new Error(
-      `此區間剩餘座位不足（需求 ${passengers.length} 席，僅剩 ${candidateSeats.length} 席）`
-    );
-  }
-
-  // 配位邏輯（支援 MANUAL 手動指定 Seat_ID，或 WINDOW / AISLE / AUTO 偏好）
-  const chosenSeats = [];
+  const chosenSeatIds = [];
   const usedSeatIds = new Set();
-
-  for (const paxInput of passengers) {
+  for (const pax of passengers) {
     let picked = null;
-    if (assignmentMode === 'MANUAL' && paxInput.seatId) {
-      picked = candidateSeats.find(
-        (s) => s.Seat_ID === Number(paxInput.seatId) && !usedSeatIds.has(s.Seat_ID)
+    if (assignmentMode === 'MANUAL' && pax.seatId) {
+      picked = freeSeats.find(
+        (s) => s.Seat_ID === Number(pax.seatId) && !usedSeatIds.has(s.Seat_ID)
       );
-      if (!picked) {
-        throw new Error('您選擇的座位剛被預訂或重複選取，請重新選擇座位');
-      }
+      if (!picked) throw new Error('您選取的座位已售出或重複選取，請重新選位');
     } else if (assignmentMode === 'WINDOW' || assignmentMode === 'AISLE') {
       picked =
-        candidateSeats.find(
-          (s) =>
-            !usedSeatIds.has(s.Seat_ID) && getSeatPositionType(s.Seat_No) === assignmentMode
-        ) || candidateSeats.find((s) => !usedSeatIds.has(s.Seat_ID));
+        freeSeats.find(
+          (s) => !usedSeatIds.has(s.Seat_ID) && s.Position === assignmentMode
+        ) || freeSeats.find((s) => !usedSeatIds.has(s.Seat_ID));
     } else {
-      picked = candidateSeats.find((s) => !usedSeatIds.has(s.Seat_ID));
+      picked = freeSeats.find((s) => !usedSeatIds.has(s.Seat_ID));
     }
-
-    if (!picked) throw new Error('無法分配座位，請重試');
+    if (!picked) throw new Error('無法分配座位，請稍後再試');
     usedSeatIds.add(picked.Seat_ID);
-    chosenSeats.push(picked);
+    chosenSeatIds.push(picked.Seat_ID);
   }
 
-  // 解析或新增 Passenger 紀錄
-  const resolvedPassengers = passengers.map((p) => {
-    if (p.passengerId) {
-      const existing = db.Passenger.find(
-        (ep) => ep.Passenger_ID === Number(p.passengerId)
-      );
-      if (existing) return existing;
-    }
-    if (!p.name || !p.idNumber) {
-      throw new Error('每位乘客皆須填寫姓名與身分證字號');
-    }
-    const pType = PASSENGER_DISCOUNTS[p.passengerType] ? p.passengerType : 'Adult';
-    const created = {
-      Passenger_ID: ++seq.Passenger_ID,
-      Users_ID: user.Users_ID,
-      Name: String(p.name).trim(),
-      ID_Number: String(p.idNumber).trim().toUpperCase(),
-      Phone: String(p.phone || user.Phone || '').trim(),
-      Passenger_Type: pType,
-    };
-    db.Passenger.push(created);
-    return created;
-  });
+  // 解析每位乘客的 Passenger_ID
+  const resolvedPassengers = [];
+  for (const pax of passengers) {
+    const p = await resolveOrCreatePassenger(pool, usersId, pax);
+    resolvedPassengers.push(p);
+  }
 
-  const nowIso = new Date().toISOString();
-  const expireIso = new Date(Date.now() + 30 * 60 * 1000).toISOString(); // 30 分鐘付款鎖位期限
-  const resId = seq.Reservation_ID++;
+  // 第 1 位乘客：直接呼叫組員寫好的 Stored Procedure dbo.sp_CreateReservation！
+  const firstSpRes = await pool
+    .request()
+    .input('Users_ID', sql.Int, Number(usersId))
+    .input('Passenger_ID', sql.Int, resolvedPassengers[0].Passenger_ID)
+    .input('Run_ID', sql.Int, Number(runId))
+    .input('Boarding_Stop_ID', sql.Int, Boarding_Stop_ID)
+    .input('Alighting_Stop_ID', sql.Int, Alighting_Stop_ID)
+    .input('Seat_ID', sql.Int, chosenSeatIds[0])
+    .execute('dbo.sp_CreateReservation');
 
-  let totalAmount = 0;
-  const detailRows = [];
-  const assignmentRows = [];
+  const newResId = firstSpRes.recordset[0].Reservation_ID;
+  const expireTime = firstSpRes.recordset[0].Expire_Time;
 
-  resolvedPassengers.forEach((pax, idx) => {
-    const seat = chosenSeats[idx];
-    const fare = calculateFare(fromStationId, toStationId, seatClass, pax.Passenger_Type);
-    totalAmount += fare;
+  // 若同筆訂位有第 2 位以上乘客，寫入同一個 Reservation_ID（由 Triggers 自動驗證區間防超賣並重算 Total_Amount）
+  for (let i = 1; i < resolvedPassengers.length; i++) {
+    const pax = resolvedPassengers[i];
+    const fare = calculateFareBySequence(
+      Boarding_Sequence,
+      Alighting_Sequence,
+      pax.Passenger_Type
+    );
+    const dbMode = assignmentMode === 'MANUAL' ? 'MANUAL' : 'AUTO';
 
-    const detailId = ++seq.Detail_ID;
-    detailRows.push({
-      Detail_ID: detailId,
-      Reservation_ID: resId,
-      Passenger_ID: pax.Passenger_ID,
-      Run_ID: run.Run_ID,
-      Boarding_Stop_ID: bStop.Stop_ID,
-      Alighting_Stop_ID: aStop.Stop_ID,
-      Boarding_Sequence: bStop.Stop_Sequence,
-      Alighting_Sequence: aStop.Stop_Sequence,
-      Fare: fare,
-      Detail_Status: 'RESERVED',
-    });
+    const detRes = await pool
+      .request()
+      .input('Reservation_ID', sql.Int, newResId)
+      .input('Passenger_ID', sql.Int, pax.Passenger_ID)
+      .input('Run_ID', sql.Int, Number(runId))
+      .input('Boarding_Stop_ID', sql.Int, Boarding_Stop_ID)
+      .input('Alighting_Stop_ID', sql.Int, Alighting_Stop_ID)
+      .input('Boarding_Sequence', sql.Int, Boarding_Sequence)
+      .input('Alighting_Sequence', sql.Int, Alighting_Sequence)
+      .input('Fare', sql.Int, fare)
+      .query(`
+        INSERT INTO dbo.Reservation_Detail (
+          Reservation_ID, Passenger_ID, Run_ID,
+          Boarding_Stop_ID, Alighting_Stop_ID,
+          Boarding_Sequence, Alighting_Sequence, Fare, Detail_Status
+        )
+        OUTPUT INSERTED.Detail_ID
+        VALUES (
+          @Reservation_ID, @Passenger_ID, @Run_ID,
+          @Boarding_Stop_ID, @Alighting_Stop_ID,
+          @Boarding_Sequence, @Alighting_Sequence, @Fare, 'ACTIVE'
+        );
+      `);
 
-    assignmentRows.push({
-      Assignment_ID: ++seq.Assignment_ID,
-      Detail_ID: detailId,
-      Seat_ID: seat.Seat_ID,
-      Assignment_Mode: assignmentMode,
-      Assignment_Status: 'HELD',
-      Assigned_At: nowIso,
-      Released_At: null,
-      Hold_Expire_Time: expireIso,
-    });
-  });
+    const detailId = detRes.recordset[0].Detail_ID;
+    await pool
+      .request()
+      .input('Detail_ID', sql.Int, detailId)
+      .input('Seat_ID', sql.Int, chosenSeatIds[i])
+      .input('Assignment_Mode', sql.VarChar(20), dbMode)
+      .input('Hold_Expire_Time', sql.DateTime2, expireTime)
+      .query(`
+        INSERT INTO dbo.Seat_Assignment (
+          Detail_ID, Seat_ID, Assignment_Mode, Assignment_Status,
+          Assigned_At, Released_At, Hold_Expire_Time
+        )
+        VALUES (
+          @Detail_ID, @Seat_ID, @Assignment_Mode, 'HELD',
+          SYSDATETIME(), NULL, @Hold_Expire_Time
+        );
+      `);
+  }
 
-  db.Reservation.push({
-    Reservation_ID: resId,
-    Users_ID: user.Users_ID,
-    Reservation_Time: nowIso,
-    Reservation_Status: 'PENDING_PAYMENT',
-    Expire_Time: expireIso,
-    Total_Amount: totalAmount,
-  });
-  db.Reservation_Detail.push(...detailRows);
-  db.Seat_Assignment.push(...assignmentRows);
-  db.Reservation_Log.push({
-    Reservation_Log_ID: ++seq.Reservation_Log_ID,
-    Reservation_ID: resId,
-    Old_Status: 'NONE',
-    New_Status: 'PENDING_PAYMENT',
-    Changed_At: nowIso,
-    Change_Reason: `建立訂位（共 ${detailRows.length} 張車票，鎖位 30 分鐘）`,
-  });
-
-  return getReservationById(resId);
+  return getReservationById(newResId);
 }
 
-// ===== 5. 查詢訂單完整 16 表關聯視圖 =====
-function hydrateReservation(resRow) {
-  const user = db.Users.find((u) => u.Users_ID === resRow.Users_ID);
-  const details = db.Reservation_Detail.filter(
-    (d) => d.Reservation_ID === resRow.Reservation_ID
-  ).map((d) => {
-    const pax = db.Passenger.find((p) => p.Passenger_ID === d.Passenger_ID);
-    const run = db.Train_Run.find((r) => r.Run_ID === d.Run_ID);
-    const bStop = db.Train_Stop.find((s) => s.Stop_ID === d.Boarding_Stop_ID);
-    const aStop = db.Train_Stop.find((s) => s.Stop_ID === d.Alighting_Stop_ID);
-    const bStation = bStop ? getStationById(bStop.Station_ID) : null;
-    const aStation = aStop ? getStationById(aStop.Station_ID) : null;
-    const sa = db.Seat_Assignment.find((a) => a.Detail_ID === d.Detail_ID);
-    const seat = sa ? db.Seat.find((s) => s.Seat_ID === sa.Seat_ID) : null;
-    const ticket = db.Ticket.find((t) => t.Detail_ID === d.Detail_ID) || null;
-    const cancelItem =
-      db.Cancellation_Item.find((ci) => ci.Detail_ID === d.Detail_ID) || null;
-    const refund = cancelItem
-      ? db.Refund.find((rf) => rf.Cancellation_Item_ID === cancelItem.Cancellation_Item_ID) ||
-        null
-      : null;
+// ===== 5. 查詢訂單完整關聯視圖（限制最新 30 筆以保持網頁流暢） =====
+async function hydrateReservations(pool, resRows) {
+  if (resRows.length === 0) return [];
+  const resIds = resRows.map((r) => r.Reservation_ID);
+  const idList = resIds.join(',');
+
+  const [detailsRes, paymentsRes, logsRes] = await Promise.all([
+    pool.request().query(`
+      SELECT
+        rd.Detail_ID,
+        rd.Reservation_ID,
+        rd.Passenger_ID,
+        p.Name AS Passenger_Name,
+        p.ID_Number,
+        p.Passenger_Type,
+        rd.Run_ID,
+        tr.Train_No,
+        tr.Travel_Date,
+        rd.Boarding_Stop_ID,
+        rd.Alighting_Stop_ID,
+        rd.Boarding_Sequence,
+        rd.Alighting_Sequence,
+        st_b.Station_Name AS Boarding_Station_Name,
+        ts_b.Departure_Time,
+        st_a.Station_Name AS Alighting_Station_Name,
+        ts_a.Arrival_Time,
+        rd.Fare,
+        rd.Detail_Status,
+        sa.Assignment_ID,
+        sa.Assignment_Mode,
+        sa.Assignment_Status,
+        s.Car_No,
+        s.Seat_No,
+        s.Seat_Class,
+        t.Ticket_ID,
+        t.QR_Code,
+        t.Issue_Time,
+        t.Ticket_Status,
+        ci.Cancellation_Item_ID,
+        ci.Cancellation_Fee,
+        rf.Refund_ID,
+        rf.Refund_Amount,
+        rf.Refund_Status,
+        rf.Refund_Transaction_No
+      FROM dbo.Reservation_Detail rd
+      INNER JOIN dbo.Passenger p      ON p.Passenger_ID = rd.Passenger_ID
+      INNER JOIN dbo.Train_Run tr     ON tr.Run_ID = rd.Run_ID
+      INNER JOIN dbo.Train_Stop ts_b  ON ts_b.Stop_ID = rd.Boarding_Stop_ID
+      INNER JOIN dbo.Station st_b     ON st_b.Station_ID = ts_b.Station_ID
+      INNER JOIN dbo.Train_Stop ts_a  ON ts_a.Stop_ID = rd.Alighting_Stop_ID
+      INNER JOIN dbo.Station st_a     ON st_a.Station_ID = ts_a.Station_ID
+      LEFT JOIN dbo.Seat_Assignment sa ON sa.Detail_ID = rd.Detail_ID
+      LEFT JOIN dbo.Seat s            ON s.Seat_ID = sa.Seat_ID
+      LEFT JOIN dbo.Ticket t          ON t.Detail_ID = rd.Detail_ID
+      LEFT JOIN dbo.Cancellation_Item ci ON ci.Detail_ID = rd.Detail_ID
+      LEFT JOIN dbo.Refund rf         ON rf.Cancellation_Item_ID = ci.Cancellation_Item_ID
+      WHERE rd.Reservation_ID IN (${idList})
+      ORDER BY rd.Detail_ID ASC;
+    `),
+    pool.request().query(`
+      SELECT p.*, pl.Payment_Log_ID, pl.Response_Code, pl.Response_Message, pl.Logged_At, pl.Retry_Count
+      FROM dbo.Payment p
+      LEFT JOIN dbo.Payment_Log pl ON pl.Payment_ID = p.Payment_ID
+      WHERE p.Reservation_ID IN (${idList})
+      ORDER BY p.Payment_ID ASC, pl.Payment_Log_ID ASC;
+    `),
+    pool.request().query(`
+      SELECT Reservation_Log_ID, Reservation_ID, Old_Status, New_Status, Changed_At, Change_Reason
+      FROM dbo.Reservation_Log
+      WHERE Reservation_ID IN (${idList})
+      ORDER BY Changed_At ASC, Reservation_Log_ID ASC;
+    `),
+  ]);
+
+  const detailsByRes = new Map();
+  for (const d of detailsRes.recordset) {
+    if (!detailsByRes.has(d.Reservation_ID)) detailsByRes.set(d.Reservation_ID, []);
+    detailsByRes.get(d.Reservation_ID).push({
+      Detail_ID: d.Detail_ID,
+      Reservation_ID: d.Reservation_ID,
+      Passenger_ID: d.Passenger_ID,
+      Passenger_Name: d.Passenger_Name,
+      ID_Number: d.ID_Number,
+      Passenger_Type: d.Passenger_Type,
+      Passenger_Type_Label: PASSENGER_DISCOUNTS[d.Passenger_Type]?.label || d.Passenger_Type,
+      Run_ID: d.Run_ID,
+      Train_No: d.Train_No,
+      Travel_Date: formatSqlDate(d.Travel_Date),
+      Boarding_Sequence: d.Boarding_Sequence,
+      Alighting_Sequence: d.Alighting_Sequence,
+      Boarding_Station_Name: d.Boarding_Station_Name,
+      Departure_Time: formatSqlTime(d.Departure_Time),
+      Alighting_Station_Name: d.Alighting_Station_Name,
+      Arrival_Time: formatSqlTime(d.Arrival_Time),
+      Fare: d.Fare,
+      Detail_Status: d.Detail_Status,
+      Car_No: d.Car_No,
+      Seat_No: d.Seat_No,
+      Seat_Class: d.Seat_Class,
+      Seat_Assignment: d.Assignment_ID
+        ? {
+            Assignment_ID: d.Assignment_ID,
+            Assignment_Mode: d.Assignment_Mode,
+            Assignment_Status: d.Assignment_Status,
+          }
+        : null,
+      Ticket: d.Ticket_ID
+        ? {
+            Ticket_ID: d.Ticket_ID,
+            QR_Code: d.QR_Code,
+            Issue_Time: d.Issue_Time,
+            Ticket_Status: d.Ticket_Status,
+          }
+        : null,
+      Cancellation_Item: d.Cancellation_Item_ID
+        ? {
+            Cancellation_Item_ID: d.Cancellation_Item_ID,
+            Cancellation_Fee: d.Cancellation_Fee,
+          }
+        : null,
+      Refund: d.Refund_ID
+        ? {
+            Refund_ID: d.Refund_ID,
+            Refund_Amount: d.Refund_Amount,
+            Refund_Status: d.Refund_Status,
+            Refund_Transaction_No: d.Refund_Transaction_No,
+          }
+        : null,
+    });
+  }
+
+  const logsByRes = new Map();
+  for (const l of logsRes.recordset) {
+    if (!logsByRes.has(l.Reservation_ID)) logsByRes.set(l.Reservation_ID, []);
+    logsByRes.get(l.Reservation_ID).push(l);
+  }
+
+  const paysByRes = new Map();
+  for (const row of paymentsRes.recordset) {
+    if (!paysByRes.has(row.Reservation_ID)) paysByRes.set(row.Reservation_ID, new Map());
+    const pMap = paysByRes.get(row.Reservation_ID);
+    if (!pMap.has(row.Payment_ID)) {
+      pMap.set(row.Payment_ID, {
+        Payment_ID: row.Payment_ID,
+        Payment_Method: row.Payment_Method,
+        Payment_Amount: row.Payment_Amount,
+        Payment_Status: row.Payment_Status,
+        Transaction_No: row.Transaction_No,
+        Payment_Time: row.Payment_Time,
+        Logs: [],
+      });
+    }
+    if (row.Payment_Log_ID) {
+      pMap.get(row.Payment_ID).Logs.push({
+        Payment_Log_ID: row.Payment_Log_ID,
+        Response_Code: row.Response_Code,
+        Response_Message: row.Response_Message,
+        Logged_At: row.Logged_At,
+        Retry_Count: row.Retry_Count,
+      });
+    }
+  }
+
+  return resRows.map((r) => {
+    const details = detailsByRes.get(r.Reservation_ID) || [];
+    const hasCancelled = details.some((d) => d.Detail_Status === 'CANCELLED');
+    const hasActive = details.some((d) => d.Detail_Status === 'ACTIVE');
+    // 若 DB 狀態為 PAID 且底下同時有 CANCELLED 與 ACTIVE 明細，標記部分退票方便前端顯示
+    const displayStatus =
+      r.Reservation_Status === 'PAID' && hasCancelled && hasActive
+        ? 'PARTIALLY_CANCELLED'
+        : r.Reservation_Status;
 
     return {
-      ...d,
-      Passenger_Name: pax?.Name,
-      ID_Number: pax?.ID_Number,
-      Passenger_Type: pax?.Passenger_Type,
-      Passenger_Type_Label: PASSENGER_DISCOUNTS[pax?.Passenger_Type]?.label || pax?.Passenger_Type,
-      Train_No: run?.Train_No,
-      Travel_Date: run?.Travel_Date,
-      Boarding_Station_Name: bStation?.Station_Name,
-      Departure_Time: bStop?.Departure_Time?.slice(11, 16),
-      Alighting_Station_Name: aStation?.Station_Name,
-      Arrival_Time: aStop?.Arrival_Time?.slice(11, 16),
-      Seat_Assignment: sa || null,
-      Car_No: seat?.Car_No,
-      Seat_No: seat?.Seat_No,
-      Seat_Class: seat?.Seat_Class,
-      Ticket: ticket,
-      Cancellation_Item: cancelItem,
-      Refund: refund,
+      ...r,
+      Reservation_Status: displayStatus,
+      Raw_Reservation_Status: r.Reservation_Status,
+      Details: details,
+      Payments: paysByRes.has(r.Reservation_ID)
+        ? Array.from(paysByRes.get(r.Reservation_ID).values())
+        : [],
+      Reservation_Logs: logsByRes.get(r.Reservation_ID) || [],
     };
   });
-
-  const payments = db.Payment.filter(
-    (p) => p.Reservation_ID === resRow.Reservation_ID
-  ).map((p) => ({
-    ...p,
-    Logs: db.Payment_Log.filter((pl) => pl.Payment_ID === p.Payment_ID),
-  }));
-
-  const cancellations = db.Cancellation.filter(
-    (c) => c.Reservation_ID === resRow.Reservation_ID
-  ).map((c) => ({
-    ...c,
-    Items: db.Cancellation_Item.filter((ci) => ci.Cancellation_ID === c.Cancellation_ID),
-  }));
-
-  const logs = db.Reservation_Log.filter(
-    (l) => l.Reservation_ID === resRow.Reservation_ID
-  ).sort((a, b) => new Date(a.Changed_At) - new Date(b.Changed_At));
-
-  return {
-    ...resRow,
-    User_Name: user?.Name,
-    User_Account: user?.Account,
-    Details: details,
-    Payments: payments,
-    Cancellations: cancellations,
-    Reservation_Logs: logs,
-  };
 }
 
 async function listReservations({ usersId, reservationId, status } = {}) {
-  let rows = [...db.Reservation];
+  const pool = await getPool();
+  const request = pool.request();
+  const where = [];
+
   if (reservationId) {
-    rows = rows.filter((r) => String(r.Reservation_ID) === String(reservationId).trim());
+    where.push('r.Reservation_ID = @Reservation_ID');
+    request.input('Reservation_ID', sql.Int, Number(reservationId));
   }
   if (usersId) {
-    rows = rows.filter((r) => r.Users_ID === Number(usersId));
+    where.push('r.Users_ID = @Users_ID');
+    request.input('Users_ID', sql.Int, Number(usersId));
   }
   if (status) {
-    rows = rows.filter((r) => r.Reservation_Status === status);
+    where.push('r.Reservation_Status = @Status');
+    request.input('Status', sql.VarChar(20), status);
   }
-  rows.sort((a, b) => new Date(b.Reservation_Time) - new Date(a.Reservation_Time));
-  return rows.map(hydrateReservation);
+
+  const whereSql = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
+  const res = await request.query(`
+    SELECT TOP (30)
+      r.Reservation_ID,
+      r.Users_ID,
+      u.Name AS User_Name,
+      u.Account AS User_Account,
+      r.Reservation_Time,
+      r.Reservation_Status,
+      r.Expire_Time,
+      r.Total_Amount
+    FROM dbo.Reservation r
+    INNER JOIN dbo.Users u ON u.Users_ID = r.Users_ID
+    ${whereSql}
+    ORDER BY r.Reservation_ID DESC;
+  `);
+
+  return hydrateReservations(pool, res.recordset);
 }
 
 async function getReservationById(reservationId) {
-  const row = db.Reservation.find(
-    (r) => String(r.Reservation_ID) === String(reservationId).trim()
-  );
-  if (!row) throw new Error(`找不到訂位代號 ${reservationId}`);
-  return hydrateReservation(row);
+  const pool = await getPool();
+  const res = await pool
+    .request()
+    .input('Reservation_ID', sql.Int, Number(reservationId))
+    .query(`
+      SELECT
+        r.Reservation_ID,
+        r.Users_ID,
+        u.Name AS User_Name,
+        u.Account AS User_Account,
+        r.Reservation_Time,
+        r.Reservation_Status,
+        r.Expire_Time,
+        r.Total_Amount
+      FROM dbo.Reservation r
+      INNER JOIN dbo.Users u ON u.Users_ID = r.Users_ID
+      WHERE r.Reservation_ID = @Reservation_ID;
+    `);
+  if (res.recordset.length === 0) {
+    throw new Error(`找不到訂位代號 #${reservationId}`);
+  }
+  const hydrated = await hydrateReservations(pool, res.recordset);
+  return hydrated[0];
 }
 
-// ===== 6. 線上付款並開立車票 (Payment + Payment_Log + Ticket + Seat_Assignment + Reservation_Log) =====
+// ===== 6. 線上付款（直接呼叫 dbo.sp_PayReservation） =====
 async function payReservation(
   reservationId,
   { paymentMethod = 'CREDIT_CARD', simulateFailure = false } = {}
 ) {
-  const resRow = db.Reservation.find(
-    (r) => String(r.Reservation_ID) === String(reservationId).trim()
-  );
-  if (!resRow) throw new Error(`找不到訂位代號 ${reservationId}`);
-  if (resRow.Reservation_Status !== 'PENDING_PAYMENT') {
-    throw new Error(`此訂單目前狀態為 ${resRow.Reservation_Status}，無須重複付款`);
-  }
+  const pool = await getPool();
+  const allowedMethods = ['CREDIT_CARD', 'LINE_PAY', 'ATM'];
+  const cleanMethod = allowedMethods.includes(paymentMethod) ? paymentMethod : 'CREDIT_CARD';
 
-  const nowIso = new Date().toISOString();
-  const prevFailedPayments = db.Payment.filter(
-    (p) => p.Reservation_ID === resRow.Reservation_ID && p.Payment_Status === 'FAILED'
-  ).length;
+  await pool
+    .request()
+    .input('Reservation_ID', sql.Int, Number(reservationId))
+    .input('Payment_Method', sql.VarChar(20), cleanMethod)
+    .input('SimulateSuccess', sql.Bit, simulateFailure ? 0 : 1)
+    .execute('dbo.sp_PayReservation');
 
-  const payId = ++seq.Payment_ID;
-
-  if (simulateFailure) {
-    db.Payment.push({
-      Payment_ID: payId,
-      Reservation_ID: resRow.Reservation_ID,
-      Payment_Method: paymentMethod,
-      Payment_Amount: resRow.Total_Amount,
-      Payment_Status: 'FAILED',
-      Transaction_No: `TXN-ERR-${resRow.Reservation_ID}-${payId}`,
-      Payment_Time: nowIso,
-    });
-    db.Payment_Log.push({
-      Payment_Log_ID: ++seq.Payment_Log_ID,
-      Payment_ID: payId,
-      Response_Code: 'E51',
-      Response_Message: '模擬發卡行授權拒絕 (Insufficient Funds / Timeout)',
-      Logged_At: nowIso,
-      Retry_Count: prevFailedPayments + 1,
-    });
-    return getReservationById(resRow.Reservation_ID);
-  }
-
-  // 付款成功：更新 Payment, Payment_Log, Reservation, Reservation_Detail, Seat_Assignment, 並核發 Ticket
-  db.Payment.push({
-    Payment_ID: payId,
-    Reservation_ID: resRow.Reservation_ID,
-    Payment_Method: paymentMethod,
-    Payment_Amount: resRow.Total_Amount,
-    Payment_Status: 'SUCCESS',
-    Transaction_No: `TXN-${resRow.Reservation_ID}-${payId}`,
-    Payment_Time: nowIso,
-  });
-  db.Payment_Log.push({
-    Payment_Log_ID: ++seq.Payment_Log_ID,
-    Payment_ID: payId,
-    Response_Code: '00',
-    Response_Message: `${paymentMethod} 交易授權成功`,
-    Logged_At: nowIso,
-    Retry_Count: prevFailedPayments,
-  });
-
-  const oldStatus = resRow.Reservation_Status;
-  resRow.Reservation_Status = 'PAID';
-
-  const activeDetails = db.Reservation_Detail.filter(
-    (d) =>
-      d.Reservation_ID === resRow.Reservation_ID && d.Detail_Status !== 'CANCELLED'
-  );
-  for (const d of activeDetails) {
-    d.Detail_Status = 'TICKETED';
-    const sa = db.Seat_Assignment.find((a) => a.Detail_ID === d.Detail_ID);
-    if (sa) {
-      sa.Assignment_Status = 'CONFIRMED';
-      sa.Hold_Expire_Time = null;
-    }
-    db.Ticket.push({
-      Ticket_ID: ++seq.Ticket_ID,
-      Detail_ID: d.Detail_ID,
-      QR_Code: `THSR-QR-${resRow.Reservation_ID}-${d.Detail_ID}`,
-      Issue_Time: nowIso,
-      Ticket_Status: 'ISSUED',
-    });
-  }
-
-  db.Reservation_Log.push({
-    Reservation_Log_ID: ++seq.Reservation_Log_ID,
-    Reservation_ID: resRow.Reservation_ID,
-    Old_Status: oldStatus,
-    New_Status: 'PAID',
-    Changed_At: nowIso,
-    Change_Reason: `以 ${paymentMethod} 完成付款並核發 ${activeDetails.length} 張電子車票`,
-  });
-
-  return getReservationById(resRow.Reservation_ID);
+  return getReservationById(reservationId);
 }
 
-// ===== 7. 退票與退款 (支援單張部分退票或整筆取消：Cancellation + Cancellation_Item + Refund + 釋放座位) =====
+// ===== 7. 退票與退款（PAID 呼叫 dbo.sp_CancelReservation；PENDING 未付款直接釋放鎖位） =====
 async function cancelReservation(
   reservationId,
-  { detailIds = [], reason = '旅客線上申請退票' } = {}
+  { detailIds = [], reason = '會員線上申請退票' } = {}
 ) {
-  const resRow = db.Reservation.find(
-    (r) => String(r.Reservation_ID) === String(reservationId).trim()
-  );
-  if (!resRow) throw new Error(`找不到訂位代號 ${reservationId}`);
-  if (resRow.Reservation_Status === 'CANCELLED') {
-    throw new Error('此訂單已全部取消');
+  const pool = await getPool();
+  const resId = Number(reservationId);
+
+  const check = await pool
+    .request()
+    .input('Reservation_ID', sql.Int, resId)
+    .query(`SELECT Reservation_Status FROM dbo.Reservation WHERE Reservation_ID = @Reservation_ID;`);
+
+  if (check.recordset.length === 0) {
+    throw new Error(`找不到訂位代號 #${reservationId}`);
   }
 
-  const allDetails = db.Reservation_Detail.filter(
-    (d) => d.Reservation_ID === resRow.Reservation_ID
-  );
-  const cancellableDetails = allDetails.filter((d) => d.Detail_Status !== 'CANCELLED');
+  const currentStatus = check.recordset[0].Reservation_Status;
 
-  const targetDetails =
-    Array.isArray(detailIds) && detailIds.length > 0
-      ? cancellableDetails.filter((d) => detailIds.map(Number).includes(d.Detail_ID))
-      : cancellableDetails;
+  if (currentStatus === 'PAID') {
+    const cleanIds = Array.isArray(detailIds)
+      ? detailIds.map(Number).filter((n) => !Number.isNaN(n))
+      : [];
 
-  if (targetDetails.length === 0) {
-    throw new Error('沒有可退票的車票明細');
-  }
-
-  const nowIso = new Date().toISOString();
-  const wasPaid =
-    resRow.Reservation_Status === 'PAID' ||
-    resRow.Reservation_Status === 'PARTIALLY_CANCELLED';
-  const successPayment = db.Payment.find(
-    (p) =>
-      p.Reservation_ID === resRow.Reservation_ID &&
-      (p.Payment_Status === 'SUCCESS' || p.Payment_Status === 'PARTIAL_REFUNDED')
-  );
-
-  const cancelId = ++seq.Cancellation_ID;
-  db.Cancellation.push({
-    Cancellation_ID: cancelId,
-    Reservation_ID: resRow.Reservation_ID,
-    Cancellation_Time: nowIso,
-    Cancellation_Reason: String(reason || '旅客線上申請退票').trim(),
-    Cancellation_Status: 'COMPLETED',
-  });
-
-  for (const d of targetDetails) {
-    d.Detail_Status = 'CANCELLED';
-
-    // 釋放座位 (Seat_Assignment -> RELEASED)，讓該區間座位重新可被其他旅客預訂！
-    const sa = db.Seat_Assignment.find((a) => a.Detail_ID === d.Detail_ID);
-    if (sa) {
-      sa.Assignment_Status = 'RELEASED';
-      sa.Released_At = nowIso;
-      sa.Hold_Expire_Time = null;
+    if (cleanIds.length === 0) {
+      await pool
+        .request()
+        .input('Reservation_ID', sql.Int, resId)
+        .input('Detail_ID', sql.Int, null)
+        .input('Cancellation_Reason', sql.NVarChar(200), String(reason || '會員申請退票'))
+        .execute('dbo.sp_CancelReservation');
+    } else {
+      for (const detId of cleanIds) {
+        await pool
+          .request()
+          .input('Reservation_ID', sql.Int, resId)
+          .input('Detail_ID', sql.Int, detId)
+          .input('Cancellation_Reason', sql.NVarChar(200), String(reason || '會員申請退票'))
+          .execute('dbo.sp_CancelReservation');
+      }
     }
-
-    // 作廢電子車票 (Ticket -> VOIDED)
-    const ticket = db.Ticket.find((t) => t.Detail_ID === d.Detail_ID);
-    if (ticket) {
-      ticket.Ticket_Status = 'VOIDED';
-    }
-
-    const fee = wasPaid ? 20 : 0; // 高鐵規定已付款每張收 NT$20 退票手續費，未付款取消免手續費
-    const ciId = ++seq.Cancellation_Item_ID;
-    db.Cancellation_Item.push({
-      Cancellation_Item_ID: ciId,
-      Cancellation_ID: cancelId,
-      Detail_ID: d.Detail_ID,
-      Cancellation_Fee: fee,
-      Item_Status: 'CANCELLED',
-    });
-
-    if (wasPaid && successPayment) {
-      db.Refund.push({
-        Refund_ID: ++seq.Refund_ID,
-        Payment_ID: successPayment.Payment_ID,
-        Cancellation_Item_ID: ciId,
-        Refund_Amount: Math.max(0, d.Fare - fee),
-        Refund_Status: 'COMPLETED',
-        Refund_Time: nowIso,
-        Refund_Transaction_No: `RFD-${resRow.Reservation_ID}-${ciId}`,
-        Refund_Reason: `退還票款 NT$${d.Fare} - 手續費 NT$${fee}`,
-      });
-    }
+    return getReservationById(resId);
   }
 
-  const remainingActive = allDetails.filter((d) => d.Detail_Status !== 'CANCELLED');
-  const oldStatus = resRow.Reservation_Status;
-  resRow.Reservation_Status =
-    remainingActive.length === 0 ? 'CANCELLED' : 'PARTIALLY_CANCELLED';
+  if (currentStatus === 'PENDING') {
+    // 未付款訂位取消：釋放 HELD 座位、將明細改為 CANCELLED，若無剩餘有效明細則將訂位改為 CANCELLED
+    const tx = new sql.Transaction(pool);
+    await tx.begin();
+    try {
+      const cleanIds = Array.isArray(detailIds)
+        ? detailIds.map(Number).filter((n) => !Number.isNaN(n))
+        : [];
+      const idFilter =
+        cleanIds.length > 0 ? `AND rd.Detail_ID IN (${cleanIds.join(',')})` : '';
 
-  if (wasPaid && successPayment) {
-    successPayment.Payment_Status =
-      remainingActive.length === 0 ? 'REFUNDED' : 'PARTIAL_REFUNDED';
+      await new sql.Request(tx)
+        .input('Reservation_ID', sql.Int, resId)
+        .query(`
+          UPDATE sa
+          SET sa.Assignment_Status = 'RELEASED', sa.Released_At = SYSDATETIME()
+          FROM dbo.Seat_Assignment sa
+          INNER JOIN dbo.Reservation_Detail rd ON rd.Detail_ID = sa.Detail_ID
+          WHERE rd.Reservation_ID = @Reservation_ID
+            AND rd.Detail_Status = 'ACTIVE'
+            ${idFilter};
+
+          UPDATE rd
+          SET rd.Detail_Status = 'CANCELLED'
+          FROM dbo.Reservation_Detail rd
+          WHERE rd.Reservation_ID = @Reservation_ID
+            AND rd.Detail_Status = 'ACTIVE'
+            ${idFilter};
+
+          IF NOT EXISTS (
+            SELECT 1 FROM dbo.Reservation_Detail
+            WHERE Reservation_ID = @Reservation_ID AND Detail_Status = 'ACTIVE'
+          )
+          BEGIN
+            UPDATE dbo.Reservation
+            SET Reservation_Status = 'CANCELLED'
+            WHERE Reservation_ID = @Reservation_ID;
+          END;
+        `);
+
+      await tx.commit();
+    } catch (err) {
+      await tx.rollback();
+      throw err;
+    }
+    return getReservationById(resId);
   }
 
-  db.Reservation_Log.push({
-    Reservation_Log_ID: ++seq.Reservation_Log_ID,
-    Reservation_ID: resRow.Reservation_ID,
-    Old_Status: oldStatus,
-    New_Status: resRow.Reservation_Status,
-    Changed_At: nowIso,
-    Change_Reason: `取消 ${targetDetails.length} 張車票（原因：${reason}）`,
-  });
-
-  return getReservationById(resRow.Reservation_ID);
+  throw new Error(`此訂位目前狀態為 ${currentStatus}，無法辦理退票`);
 }
 
-// ===== 8. 營運數據統計分析 (對應課程規格書 JOIN, COUNT/SUM/AVG/MAX/MIN, GROUP BY / HAVING) =====
+// ===== 8. 營運統計儀表板（真實查詢 Azure SQL 32,000+ 筆資料） =====
 async function getAnalyticsSummary({ minTicketHaving = 1 } = {}) {
-  const activeDetails = db.Reservation_Detail.filter(
-    (d) => d.Detail_Status !== 'CANCELLED'
-  );
-  const ticketedDetails = db.Reservation_Detail.filter(
-    (d) => d.Detail_Status === 'TICKETED'
-  );
-
-  const fares = activeDetails.map((d) => d.Fare);
-  const grossTicketRevenue = ticketedDetails.reduce((acc, d) => acc + d.Fare, 0);
-  const cancellationFeeRevenue = db.Cancellation_Item.reduce(
-    (acc, ci) => acc + ci.Cancellation_Fee,
-    0
-  );
-  const totalRefunded = db.Refund.reduce((acc, rf) => acc + rf.Refund_Amount, 0);
-
-  // 聚合 1：各起程站訂票數與營收排行 (JOIN Reservation_Detail + Train_Stop + Station, GROUP BY Station)
-  const stationMap = new Map();
-  for (const st of db.Station) {
-    stationMap.set(st.Station_ID, {
-      Station_ID: st.Station_ID,
-      Station_Name: st.Station_Name,
-      Station_Code: st.Station_Code,
-      Ticket_Count: 0,
-      Total_Revenue: 0,
-      Avg_Fare: 0,
-    });
-  }
-  for (const d of activeDetails) {
-    const bStop = db.Train_Stop.find((s) => s.Stop_ID === d.Boarding_Stop_ID);
-    if (!bStop) continue;
-    const entry = stationMap.get(bStop.Station_ID);
-    if (entry) {
-      entry.Ticket_Count += 1;
-      entry.Total_Revenue += d.Fare;
-    }
-  }
-  const stationStats = Array.from(stationMap.values())
-    .map((s) => ({
-      ...s,
-      Avg_Fare: s.Ticket_Count > 0 ? Math.round(s.Total_Revenue / s.Ticket_Count) : 0,
-    }))
-    .filter((s) => s.Ticket_Count > 0)
-    .sort((a, b) => b.Total_Revenue - a.Total_Revenue);
-
-  // 聚合 2：熱門車次統計 (JOIN Train_Run + Reservation_Detail, GROUP BY Train_No HAVING COUNT(*) >= minTicketHaving)
-  const trainMap = new Map();
-  for (const d of activeDetails) {
-    const run = db.Train_Run.find((r) => r.Run_ID === d.Run_ID);
-    if (!run) continue;
-    if (!trainMap.has(run.Train_No)) {
-      trainMap.set(run.Train_No, {
-        Train_No: run.Train_No,
-        Active_Tickets: 0,
-        Revenue: 0,
-        Max_Fare: 0,
-        Min_Fare: Infinity,
-      });
-    }
-    const t = trainMap.get(run.Train_No);
-    t.Active_Tickets += 1;
-    t.Revenue += d.Fare;
-    t.Max_Fare = Math.max(t.Max_Fare, d.Fare);
-    t.Min_Fare = Math.min(t.Min_Fare, d.Fare);
-  }
+  const pool = await getPool();
   const havingThreshold = Math.max(1, Number(minTicketHaving) || 1);
-  const trainStats = Array.from(trainMap.values())
-    .filter((t) => t.Active_Tickets >= havingThreshold)
-    .map((t) => ({
-      ...t,
-      Min_Fare: t.Min_Fare === Infinity ? 0 : t.Min_Fare,
-      Avg_Fare: Math.round(t.Revenue / t.Active_Tickets),
-    }))
-    .sort((a, b) => b.Active_Tickets - a.Active_Tickets || b.Revenue - a.Revenue);
 
-  // 聚合 3：乘客票種分佈 (JOIN Reservation_Detail + Passenger, GROUP BY Passenger_Type)
-  const typeMap = new Map();
-  for (const d of activeDetails) {
-    const pax = db.Passenger.find((p) => p.Passenger_ID === d.Passenger_ID);
-    const pType = pax?.Passenger_Type || 'Adult';
-    if (!typeMap.has(pType)) {
-      typeMap.set(pType, {
-        Passenger_Type: pType,
-        Label: PASSENGER_DISCOUNTS[pType]?.label || pType,
-        Count: 0,
-        Revenue: 0,
-      });
-    }
-    const row = typeMap.get(pType);
-    row.Count += 1;
-    row.Revenue += d.Fare;
-  }
+  const [kpiRes, stationRes, trainRes, paxTypeRes] = await Promise.all([
+    pool.request().query(`
+      SELECT
+        (SELECT COUNT(*) FROM dbo.Reservation) AS Total_Reservations,
+        (SELECT COUNT(*) FROM dbo.Reservation_Detail WHERE Detail_Status = 'ACTIVE') AS Active_Tickets,
+        (SELECT COUNT(*) FROM dbo.Ticket WHERE Ticket_Status = 'VALID') AS Issued_QR_Tickets,
+        (SELECT ISNULL(SUM(Fare), 0) FROM dbo.Reservation_Detail WHERE Detail_Status = 'ACTIVE') AS Paid_Revenue,
+        (SELECT ISNULL(SUM(Cancellation_Fee), 0) FROM dbo.Cancellation_Item) AS Cancellation_Fee_Income,
+        (SELECT ISNULL(SUM(Refund_Amount), 0) FROM dbo.Refund WHERE Refund_Status = 'COMPLETED') AS Total_Refunded,
+        (SELECT ISNULL(CAST(AVG(CAST(Fare AS FLOAT)) AS INT), 0) FROM dbo.Reservation_Detail WHERE Detail_Status = 'ACTIVE') AS Avg_Ticket_Fare,
+        (SELECT ISNULL(MAX(Fare), 0) FROM dbo.Reservation_Detail WHERE Detail_Status = 'ACTIVE') AS Max_Ticket_Fare,
+        (SELECT ISNULL(MIN(Fare), 0) FROM dbo.Reservation_Detail WHERE Detail_Status = 'ACTIVE') AS Min_Ticket_Fare;
+    `),
+    pool.request().query(`
+      SELECT
+        st.Station_ID,
+        st.Station_Name,
+        st.Station_Code,
+        COUNT(rd.Detail_ID) AS Ticket_Count,
+        SUM(rd.Fare)        AS Total_Revenue,
+        CAST(AVG(CAST(rd.Fare AS FLOAT)) AS INT) AS Avg_Fare
+      FROM dbo.Reservation_Detail rd
+      INNER JOIN dbo.Train_Stop ts ON ts.Stop_ID = rd.Boarding_Stop_ID
+      INNER JOIN dbo.Station st    ON st.Station_ID = ts.Station_ID
+      WHERE rd.Detail_Status = 'ACTIVE'
+      GROUP BY st.Station_ID, st.Station_Name, st.Station_Code
+      ORDER BY Total_Revenue DESC;
+    `),
+    pool
+      .request()
+      .input('MinTickets', sql.Int, havingThreshold)
+      .query(`
+        SELECT
+          tr.Train_No,
+          COUNT(rd.Detail_ID) AS Active_Tickets,
+          SUM(rd.Fare)        AS Revenue,
+          MAX(rd.Fare)        AS Max_Fare,
+          MIN(rd.Fare)        AS Min_Fare,
+          CAST(AVG(CAST(rd.Fare AS FLOAT)) AS INT) AS Avg_Fare
+        FROM dbo.Train_Run tr
+        INNER JOIN dbo.Reservation_Detail rd ON rd.Run_ID = tr.Run_ID
+        WHERE rd.Detail_Status = 'ACTIVE'
+        GROUP BY tr.Train_No
+        HAVING COUNT(rd.Detail_ID) >= @MinTickets
+        ORDER BY Active_Tickets DESC, Revenue DESC;
+      `),
+    pool.request().query(`
+      SELECT
+        p.Passenger_Type,
+        COUNT(rd.Detail_ID) AS Count,
+        SUM(rd.Fare)        AS Revenue
+      FROM dbo.Reservation_Detail rd
+      INNER JOIN dbo.Passenger p ON p.Passenger_ID = rd.Passenger_ID
+      WHERE rd.Detail_Status = 'ACTIVE'
+      GROUP BY p.Passenger_Type
+      ORDER BY Count DESC;
+    `),
+  ]);
 
   return {
-    dataMode: getDataMode(),
-    kpis: {
-      Total_Reservations: db.Reservation.length,
-      Active_Tickets: activeDetails.length,
-      Issued_QR_Tickets: db.Ticket.filter((t) => t.Ticket_Status === 'ISSUED').length,
-      Paid_Revenue: grossTicketRevenue,
-      Cancellation_Fee_Income: cancellationFeeRevenue,
-      Total_Refunded: totalRefunded,
-      Avg_Ticket_Fare: fares.length
-        ? Math.round(fares.reduce((a, b) => a + b, 0) / fares.length)
-        : 0,
-      Max_Ticket_Fare: fares.length ? Math.max(...fares) : 0,
-      Min_Ticket_Fare: fares.length ? Math.min(...fares) : 0,
-    },
-    stationStats,
-    trainStats,
-    passengerTypeStats: Array.from(typeMap.values()).sort((a, b) => b.Count - a.Count),
-    sqlShowcases: [
-      {
-        title: '1. 多表 JOIN 車次與區間停靠查詢（5 Tables JOIN）',
-        tags: ['JOIN x4', 'WHERE', 'ORDER BY'],
-        sql: `SELECT r.Run_ID, r.Train_No, r.Travel_Date,
-       st1.Station_Name AS Boarding_Station, ts1.Departure_Time,
-       st2.Station_Name AS Alighting_Station, ts2.Arrival_Time
-FROM Train_Run r
-JOIN Train_Stop ts1 ON r.Run_ID = ts1.Run_ID
-JOIN Station st1    ON ts1.Station_ID = st1.Station_ID
-JOIN Train_Stop ts2 ON r.Run_ID = ts2.Run_ID
-JOIN Station st2    ON ts2.Station_ID = st2.Station_ID
-WHERE r.Travel_Date = @TravelDate
-  AND st1.Station_ID = @FromStationID
-  AND st2.Station_ID = @ToStationID
-  AND ts1.Stop_Sequence < ts2.Stop_Sequence
-ORDER BY ts1.Departure_Time;`,
-      },
-      {
-        title: '2. 各起程站訂票營收統計（JOIN + COUNT / SUM / AVG + GROUP BY）',
-        tags: ['JOIN x3', 'COUNT()', 'SUM()', 'AVG()', 'GROUP BY'],
-        sql: `SELECT st.Station_Name,
-       COUNT(rd.Detail_ID) AS Ticket_Count,
-       SUM(rd.Fare)        AS Total_Revenue,
-       AVG(rd.Fare)        AS Avg_Fare
-FROM Reservation_Detail rd
-JOIN Train_Stop ts ON rd.Boarding_Stop_ID = ts.Stop_ID
-JOIN Station st    ON ts.Station_ID = st.Station_ID
-WHERE rd.Detail_Status <> 'CANCELLED'
-GROUP BY st.Station_ID, st.Station_Name
-ORDER BY Total_Revenue DESC;`,
-      },
-      {
-        title: '3. 熱門車次篩選（JOIN + COUNT / SUM / MAX / MIN + GROUP BY + HAVING）',
-        tags: ['JOIN', 'MAX()', 'MIN()', 'GROUP BY', 'HAVING'],
-        sql: `SELECT r.Train_No,
-       COUNT(rd.Detail_ID) AS Active_Tickets,
-       SUM(rd.Fare)        AS Revenue,
-       MAX(rd.Fare)        AS Max_Fare,
-       MIN(rd.Fare)        AS Min_Fare
-FROM Train_Run r
-JOIN Reservation_Detail rd ON r.Run_ID = rd.Run_ID
-WHERE rd.Detail_Status <> 'CANCELLED'
-GROUP BY r.Train_No
-HAVING COUNT(rd.Detail_ID) >= @MinTicketHaving
-ORDER BY Active_Tickets DESC, Revenue DESC;`,
-      },
-    ],
+    dataMode: 'sql',
+    kpis: kpiRes.recordset[0],
+    stationStats: stationRes.recordset,
+    trainStats: trainRes.recordset,
+    passengerTypeStats: paxTypeRes.recordset.map((row) => ({
+      ...row,
+      Label: PASSENGER_DISCOUNTS[row.Passenger_Type]?.label || row.Passenger_Type,
+    })),
   };
 }
 

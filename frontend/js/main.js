@@ -1,12 +1,12 @@
 // ===== 全域狀態 =====
 const state = {
   stations: [],
+  availableDates: [],
   passengerDiscounts: {
-    Adult: { label: '全票', rate: 1.0 },
-    Student: { label: '大學生優惠 (75折)', rate: 0.75 },
-    Senior: { label: '敬老票 (5折)', rate: 0.5 },
-    Child: { label: '孩童票 (5折)', rate: 0.5 },
-    Disabled: { label: '愛心票 (5折)', rate: 0.5 },
+    ADULT: { label: '全票', rate: 1.0 },
+    CHILD: { label: '孩童票 (5折)', rate: 0.5 },
+    SENIOR: { label: '敬老票 (5折)', rate: 0.5 },
+    DISABLED: { label: '愛心票 (5折)', rate: 0.5 },
   },
   users: [],
   currentUserId: null,
@@ -77,7 +77,15 @@ async function initApp() {
 
     if (stData.ok) {
       state.stations = stData.stations;
+      state.availableDates = stData.availableDates || [];
       state.passengerDiscounts = stData.passengerDiscounts || state.passengerDiscounts;
+      if (dateInput && state.availableDates.length > 0) {
+        dateInput.min = state.availableDates[0];
+        dateInput.max = state.availableDates[state.availableDates.length - 1];
+        if (!state.availableDates.includes(dateInput.value)) {
+          dateInput.value = state.availableDates[Math.min(1, state.availableDates.length - 1)];
+        }
+      }
       renderStationDropdowns();
     }
 
@@ -220,7 +228,7 @@ async function runTrainSearch() {
 
     state.lastSearchRuns = data.runs;
     metaEl.textContent = `共 ${data.runs.length} 班可預訂列車（${
-      seatClass === 'Business' ? '商務車廂' : '標準車廂'
+      seatClass === 'BUSINESS' ? '商務車廂' : '標準車廂'
     }）`;
 
     if (data.runs.length === 0) {
@@ -309,7 +317,7 @@ async function openBookingComposer(runId) {
     ];
   } else {
     state.draftPassengers = [
-      { passengerId: null, name: '', idNumber: '', phone: '', passengerType: 'Adult' },
+      { passengerId: null, name: '', idNumber: '', phone: '', passengerType: 'ADULT' },
     ];
   }
 
@@ -317,7 +325,7 @@ async function openBookingComposer(runId) {
     run.Train_No
   } 車次｜${run.Boarding_Station_Name} (${run.Departure_Time}) → ${
     run.Alighting_Station_Name
-  } (${run.Arrival_Time})｜${run.Seat_Class === 'Business' ? '商務車廂' : '標準車廂'}`;
+  } (${run.Arrival_Time})｜${run.Seat_Class === 'BUSINESS' ? '商務車廂' : '標準車廂'}`;
 
   const card = document.getElementById('bookingComposerCard');
   card.classList.remove('hidden');
@@ -397,7 +405,8 @@ function renderSeatMap() {
     });
 
     let rowsHtml = '';
-    for (const [rowNum, cols] of rowsMap.entries()) {
+    const sortedRows = Array.from(rowsMap.entries()).sort((a, b) => Number(a[0]) - Number(b[0]));
+    for (const [rowNum, cols] of sortedRows) {
       const renderBtn = (col) => {
         const seat = cols[col];
         if (!seat) return '<span></span>';
@@ -411,16 +420,16 @@ function renderSeatMap() {
       rowsHtml += `
         <div class="seat-row">
           ${renderBtn('A')}
-          ${renderBtn('C')}
+          ${renderBtn('B')}
           <span class="aisle-label">走道</span>
+          ${renderBtn('C')}
           ${renderBtn('D')}
-          ${renderBtn('E')}
         </div>`;
     }
 
     html += `
       <div class="car-box">
-        <div class="car-title">第 ${carNo} 車廂（A/E 靠窗・C/D 走道）</div>
+        <div class="car-title">第 ${carNo} 車廂（A/D 靠窗・B/C 走道）</div>
         ${rowsHtml}
       </div>`;
   }
@@ -492,7 +501,7 @@ document.getElementById('addBlankPaxBtn')?.addEventListener('click', () => {
     name: '',
     idNumber: '',
     phone: '',
-    passengerType: 'Adult',
+    passengerType: 'ADULT',
   });
   renderDraftPassengers();
   renderSeatMap();
@@ -502,7 +511,7 @@ function estimatePaxFare(passengerType) {
   if (!state.selectedRun) return 0;
   const base = state.selectedRun.Base_Adult_Fare;
   const rate = state.passengerDiscounts[passengerType]?.rate ?? 1.0;
-  return Math.round((base * rate) / 5) * 5;
+  return Math.round(base * rate);
 }
 
 function renderDraftPassengers() {
@@ -632,10 +641,12 @@ document.getElementById('submitReservationBtn')?.addEventListener('click', async
 
 // ===== TAB 2: 訂單管理與退票 =====
 const STATUS_LABELS = {
+  PENDING: '待付款',
   PENDING_PAYMENT: '待付款',
   PAID: '已付款',
   PARTIALLY_CANCELLED: '部分退票',
   CANCELLED: '已取消',
+  EXPIRED: '已逾期',
 };
 
 const SEAT_STATUS_LABELS = {
@@ -685,23 +696,28 @@ async function loadOrders() {
 
 function renderOrderCardHtml(r) {
   const statusText = STATUS_LABELS[r.Reservation_Status] || r.Reservation_Status;
-  const canPay = r.Reservation_Status === 'PENDING_PAYMENT';
+  const canPay = r.Reservation_Status === 'PENDING' || r.Reservation_Status === 'PENDING_PAYMENT';
   const activeDetails = r.Details.filter((d) => d.Detail_Status !== 'CANCELLED');
-  const canCancel = activeDetails.length > 0 && r.Reservation_Status !== 'CANCELLED';
+  const canCancel =
+    activeDetails.length > 0 &&
+    r.Reservation_Status !== 'CANCELLED' &&
+    r.Reservation_Status !== 'EXPIRED';
 
   const rowsHtml = r.Details.map((d) => {
     const isCancelled = d.Detail_Status === 'CANCELLED';
     const seatLabel = d.Car_No
-      ? `${d.Car_No} 車 ${d.Seat_No} (${d.Seat_Class === 'Business' ? '商務' : '標準'})`
+      ? `${d.Car_No} 車 ${d.Seat_No} (${d.Seat_Class === 'BUSINESS' ? '商務' : '標準'})`
       : '尚未劃位';
     const saStatusText =
       SEAT_STATUS_LABELS[d.Seat_Assignment?.Assignment_Status] || '';
 
     let ticketCell = '<span class="muted">付款後核發</span>';
-    if (d.Ticket && d.Ticket.Ticket_Status === 'ISSUED') {
+    if (d.Ticket && (d.Ticket.Ticket_Status === 'VALID' || d.Ticket.Ticket_Status === 'ISSUED')) {
       ticketCell = `<button type="button" class="qr-btn view-qr-btn" data-res-id="${
         r.Reservation_ID
       }" data-detail-id="${d.Detail_ID}">檢視電子車票</button>`;
+    } else if (d.Ticket && d.Ticket.Ticket_Status === 'USED') {
+      ticketCell = '<span class="muted">已使用搭乘</span>';
     } else if (isCancelled) {
       const fee = d.Cancellation_Item?.Cancellation_Fee ?? 0;
       const rfd = d.Refund ? `已退款 NT$${d.Refund.Refund_Amount}` : '未付款取消';
@@ -790,7 +806,6 @@ function renderOrderCardHtml(r) {
               <select class="pay-method-sel" data-res-id="${r.Reservation_ID}">
                 <option value="CREDIT_CARD">信用卡一次付清</option>
                 <option value="LINE_PAY">LINE Pay</option>
-                <option value="APPLE_PAY">Apple Pay</option>
                 <option value="ATM">ATM 轉帳</option>
               </select>
               <button type="button" class="btn-primary pay-order-btn" data-res-id="${r.Reservation_ID}">立即付款取票</button>

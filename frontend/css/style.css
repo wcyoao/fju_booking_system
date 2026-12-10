@@ -765,6 +765,7 @@ code {
   border-radius: 999px;
 }
 
+.st-PENDING,
 .st-PENDING_PAYMENT {
   background: #fef3c7;
   color: #92400e;
@@ -780,6 +781,7 @@ code {
   color: #075985;
 }
 
+.st-EXPIRED,
 .st-CANCELLED {
   background: #f3f4f6;
   color: #6b7280;

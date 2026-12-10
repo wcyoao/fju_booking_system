@@ -86,8 +86,8 @@
           <div class="field">
             <label for="seatClassSelect">車廂種類</label>
             <select id="seatClassSelect">
-              <option value="Standard">標準車廂對號座</option>
-              <option value="Business">商務車廂</option>
+              <option value="STANDARD">標準車廂對號座</option>
+              <option value="BUSINESS">商務車廂</option>
             </select>
           </div>
 
@@ -126,11 +126,11 @@
             </label>
             <label class="radio-card">
               <input type="radio" name="assignmentMode" value="WINDOW" />
-              <span>靠窗優先（A / E 座）</span>
+              <span>靠窗優先（A / D 座）</span>
             </label>
             <label class="radio-card">
               <input type="radio" name="assignmentMode" value="AISLE" />
-              <span>走道優先（C / D 座）</span>
+              <span>走道優先（B / C 座）</span>
             </label>
             <label class="radio-card">
               <input type="radio" name="assignmentMode" value="MANUAL" />
@@ -199,10 +199,10 @@
             <label for="orderStatusFilter">訂單狀態：</label>
             <select id="orderStatusFilter">
               <option value="">全部狀態</option>
-              <option value="PENDING_PAYMENT">待付款</option>
+              <option value="PENDING">待付款</option>
               <option value="PAID">已付款</option>
-              <option value="PARTIALLY_CANCELLED">部分退票</option>
               <option value="CANCELLED">已取消</option>
+              <option value="EXPIRED">已逾期</option>
             </select>
           </div>
           <div class="field-inline search-id-box">
