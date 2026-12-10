@@ -218,26 +218,26 @@
       <div class="card chat-card">
         <div class="chat-header">
           <div>
-            <h2>高鐵 AI 智慧客服</h2>
+            <h2>高鐵 AI 智慧客服與對話訂票</h2>
             <p class="chat-subtitle">
-              24 小時解答訂票時間、退換票手續費、早鳥／大學生優惠、行李與寵物搭乘規範
+              支援自然語言查詢即時班次、對話直接幫您劃位訂票，以及 24 小時乘車與退改票規範解答
             </p>
           </div>
           <span id="aiBadge" class="ai-badge ai-badge-checking">連線中...</span>
         </div>
 
         <div class="quick-prompts" aria-label="常見問題快捷鍵">
-          <button type="button" class="chip" data-q="退票手續費怎麼算？最晚什麼時候要退？">退票手續費怎麼算？</button>
-          <button type="button" class="chip" data-q="早鳥優惠和大學生優惠分別有哪些規定？">早鳥 / 大學生優惠</button>
+          <button type="button" class="chip" data-q="幫我查 12/15 台北到左營的班次">查 12/15 台北→左營班次</button>
+          <button type="button" class="chip" data-q="幫我訂 12/15 台北到左營 0101 車次 2 張全票靠窗">對話訂 2 張全票靠窗</button>
+          <button type="button" class="chip" data-q="查詢我的訂位紀錄">查我的訂單</button>
+          <button type="button" class="chip" data-q="退票手續費怎麼算？最晚什麼時候要退？">退票手續費規定</button>
           <button type="button" class="chip" data-q="可以帶寵物上高鐵嗎？行李尺寸限制是什麼？">寵物與行李限制</button>
-          <button type="button" class="chip" data-q="高鐵由北到南有哪些車站？商務車廂在第幾車？">車站順序與車廂</button>
-          <button type="button" class="chip" data-q="高鐵誤點多久可以退費賠償？">誤點賠償規則</button>
         </div>
 
         <div id="chatMessages" class="chat-messages">
           <div class="msg msg-bot">
             <div class="msg-bubble">
-              您好！我是台灣高鐵 AI 智慧客服。您可以點選上方常見問題，或直接輸入任何關於訂票、退票、優惠與乘車規範的問題！
+              您好！我是台灣高鐵 AI 智慧客服。您可以直接告訴我「<strong>幫我查 12/15 台北到左營的車</strong>」或「<strong>幫我訂 12/15 台北到左營 0101 車次 2 張全票</strong>」，也可以詢問任何乘車與退換票規定！
             </div>
           </div>
         </div>
@@ -246,7 +246,7 @@
           <input
             id="chatInput"
             type="text"
-            placeholder="請輸入您的問題，例如：訂票後最晚什麼時候要付款？"
+            placeholder="例如：幫我訂 12/16 板橋到台中 0615 車次 2 張全票..."
             autocomplete="off"
             required
           />

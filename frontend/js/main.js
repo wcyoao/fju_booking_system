@@ -1130,13 +1130,85 @@ function appendMessage(role, text, options = {}) {
   }
   wrapper.appendChild(bubble);
 
+  // 互動班次快速訂票卡片
+  if (Array.isArray(options.trainCards) && options.trainCards.length > 0) {
+    const cardsBox = document.createElement('div');
+    cardsBox.className = 'chat-extra-cards';
+    options.trainCards.forEach((r) => {
+      const card = document.createElement('div');
+      card.className = 'chat-train-card';
+      card.innerHTML = `
+        <div>
+          <strong>${escapeHtml(r.Train_No)} 車次</strong>（${escapeHtml(r.Service_Label)}）｜
+          <strong>${escapeHtml(r.Departure_Time)}</strong> ${escapeHtml(r.Boarding_Station_Name)} →
+          <strong>${escapeHtml(r.Arrival_Time)}</strong> ${escapeHtml(r.Alighting_Station_Name)}
+          <div class="muted">全票 NT$${r.Base_Adult_Fare}｜尚有 ${r.Available_Seats} 席</div>
+        </div>
+        <button type="button" class="btn-primary btn-sm chat-quick-book-btn" ${
+          r.Available_Seats === 0 ? 'disabled' : ''
+        }>
+          ${r.Available_Seats === 0 ? '已客滿' : '訂這班 (1張全票)'}
+        </button>
+      `;
+      const btn = card.querySelector('.chat-quick-book-btn');
+      btn?.addEventListener('click', () => {
+        if (chatSendBtn.disabled) return;
+        sendChatMessage(
+          `請幫我預訂 ${r.Travel_Date} ${r.Boarding_Station_Name}到${r.Alighting_Station_Name} ${r.Train_No} 車次 1 張全票`,
+          {
+            runId: r.Run_ID,
+            fromStationId: r.Boarding_Station_ID,
+            toStationId: r.Alighting_Station_ID,
+            seatClass: r.Seat_Class,
+            quantity: 1,
+            passengerType: 'ADULT',
+          }
+        );
+      });
+      cardsBox.appendChild(card);
+    });
+    wrapper.appendChild(cardsBox);
+  }
+
+  // 需登入或跳轉訂單按鈕
+  if (options.requireLogin || options.bookingResult || options.showOrdersLink) {
+    const actRow = document.createElement('div');
+    actRow.className = 'chat-action-row';
+
+    if (options.requireLogin) {
+      const loginBtn = document.createElement('button');
+      loginBtn.type = 'button';
+      loginBtn.className = 'btn-primary btn-sm';
+      loginBtn.textContent = '立即登入 / 註冊會員';
+      loginBtn.addEventListener('click', () => openAuthModal('login'));
+      actRow.appendChild(loginBtn);
+    }
+
+    if (options.bookingResult || options.showOrdersLink) {
+      const goOrdersBtn = document.createElement('button');
+      goOrdersBtn.type = 'button';
+      goOrdersBtn.className = 'btn-primary btn-sm';
+      goOrdersBtn.textContent = options.bookingResult
+        ? `前往付款取票（#${options.bookingResult.Reservation_ID}）→`
+        : '前往訂單管理 →';
+      goOrdersBtn.addEventListener('click', () => {
+        document.getElementById('orderStatusFilter').value = '';
+        document.getElementById('orderIdSearchInput').value = '';
+        switchTab('tab-orders');
+      });
+      actRow.appendChild(goOrdersBtn);
+    }
+
+    wrapper.appendChild(actRow);
+  }
+
   if (Array.isArray(options.sources) && options.sources.length > 0) {
     const sourcesDiv = document.createElement('div');
     sourcesDiv.className = 'msg-sources';
     options.sources.forEach((src) => {
       const tag = document.createElement('span');
       tag.className = 'source-tag';
-      tag.textContent = `參考規則：${src}`;
+      tag.textContent = `來源：${src}`;
       sourcesDiv.appendChild(tag);
     });
     wrapper.appendChild(sourcesDiv);
@@ -1165,36 +1237,46 @@ async function checkAiStatus() {
   }
 }
 
-async function sendChatMessage(question) {
-  const trimmed = question.trim();
-  if (!trimmed) return;
+async function sendChatMessage(question, directBook = null) {
+  const trimmed = String(question || '').trim();
+  if (!trimmed && !directBook) return;
 
   appendMessage('user', trimmed);
   chatInput.value = '';
   chatInput.disabled = true;
   chatSendBtn.disabled = true;
-  chatSendBtn.textContent = '思考中...';
+  chatSendBtn.textContent = '處理中...';
 
-  const loadingNode = appendMessage('bot', '正在為您查詢高鐵相關規範...');
+  const loadingNode = appendMessage('bot', '正在為您查詢與處理中...');
 
   try {
-    const res = await fetch('/api/ai/chat', {
+    const res = await authFetch('/api/ai/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         message: trimmed,
         history: chatHistory,
+        directBook,
       }),
     });
     const data = await res.json();
     loadingNode.remove();
 
     if (res.ok && data.ok) {
-      appendMessage('bot', data.reply, { sources: data.sources });
+      appendMessage('bot', data.reply, {
+        sources: data.sources,
+        trainCards: data.trainCards,
+        bookingResult: data.bookingResult,
+        requireLogin: data.requireLogin,
+        showOrdersLink: data.showOrdersLink,
+      });
       chatHistory.push({ role: 'user', text: trimmed });
       chatHistory.push({ role: 'model', text: data.reply });
       if (chatHistory.length > 12) {
         chatHistory.splice(0, chatHistory.length - 12);
+      }
+      if (data.bookingResult) {
+        await loadCurrentUsersPassengers();
       }
     } else {
       appendMessage('bot', data.message || '暫時無法回覆，請稍後再試。', {
