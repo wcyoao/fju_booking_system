@@ -640,10 +640,13 @@ async function createReservation({
   // 若同筆訂位有第 2 位以上乘客，寫入同一個 Reservation_ID（由 Triggers 自動驗證區間防超賣並重算 Total_Amount）
   for (let i = 1; i < resolvedPassengers.length; i++) {
     const pax = resolvedPassengers[i];
+    const requestedType = String(
+      passengers[i]?.passengerType || pax.Passenger_Type || 'ADULT'
+    ).toUpperCase();
     const fare = calculateFareBySequence(
       Boarding_Sequence,
       Alighting_Sequence,
-      pax.Passenger_Type
+      requestedType
     );
     const dbMode = assignmentMode === 'MANUAL' ? 'MANUAL' : 'AUTO';
 
@@ -663,12 +666,12 @@ async function createReservation({
           Boarding_Stop_ID, Alighting_Stop_ID,
           Boarding_Sequence, Alighting_Sequence, Fare, Detail_Status
         )
-        OUTPUT INSERTED.Detail_ID
         VALUES (
           @Reservation_ID, @Passenger_ID, @Run_ID,
           @Boarding_Stop_ID, @Alighting_Stop_ID,
           @Boarding_Sequence, @Alighting_Sequence, @Fare, 'ACTIVE'
         );
+        SELECT CAST(SCOPE_IDENTITY() AS INT) AS Detail_ID;
       `);
 
     const detailId = detRes.recordset[0].Detail_ID;

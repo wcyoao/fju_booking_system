@@ -158,10 +158,13 @@
         <div class="sub-block">
           <div class="pax-toolbar">
             <div>
-              <label class="block-label">乘車旅客資訊</label>
+              <label class="block-label">乘車票數與旅客資訊（單筆最多 10 張，可同人購買多張）</label>
               <div id="savedPassengerChips" class="saved-pax-chips"></div>
             </div>
-            <button id="addBlankPaxBtn" type="button" class="btn-outline-sm">+ 新增旅客</button>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button id="addSamePaxBtn" type="button" class="btn-outline-sm">+ 同人加購 1 張</button>
+              <button id="addBlankPaxBtn" type="button" class="btn-outline-sm">+ 新增其他旅客</button>
+            </div>
           </div>
 
           <div id="passengerRowsContainer" class="pax-rows"></div>

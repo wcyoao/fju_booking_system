@@ -597,14 +597,14 @@ function renderSavedPassengerChips() {
 
   wrap.querySelectorAll('.add-saved-pax-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
+      if (state.draftPassengers.length >= 10) {
+        showToast('單筆訂位最多可預訂 10 張車票', true);
+        return;
+      }
       const pax = state.savedPassengers.find(
         (p) => p.Passenger_ID === Number(btn.dataset.paxId)
       );
       if (!pax) return;
-      if (state.draftPassengers.some((dp) => dp.idNumber === pax.ID_Number)) {
-        showToast(`${pax.Name} 已在乘車名單中`, true);
-        return;
-      }
       state.draftPassengers.push({
         passengerId: pax.Passenger_ID,
         name: pax.Name,
@@ -617,6 +617,23 @@ function renderSavedPassengerChips() {
     });
   });
 }
+
+document.getElementById('addSamePaxBtn')?.addEventListener('click', () => {
+  if (state.draftPassengers.length >= 10) {
+    showToast('單筆訂位最多可預訂 10 張車票', true);
+    return;
+  }
+  const base = state.draftPassengers[0] || {
+    passengerId: null,
+    name: state.currentUser?.Name || '',
+    idNumber: '',
+    phone: state.currentUser?.Phone || '',
+    passengerType: 'ADULT',
+  };
+  state.draftPassengers.push({ ...base });
+  renderDraftPassengers();
+  renderSeatMap();
+});
 
 document.getElementById('addBlankPaxBtn')?.addEventListener('click', () => {
   if (state.draftPassengers.length >= 10) {
