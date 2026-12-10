@@ -60,7 +60,6 @@ navTabs.forEach((btn) => {
 
 // ===== 初始化車站與會員 =====
 async function initApp() {
-  // 預設乘車日期為明天
   const tomorrow = new Date(Date.now() + 86400000);
   const yyyy = tomorrow.getFullYear();
   const mm = String(tomorrow.getMonth() + 1).padStart(2, '0');
@@ -79,13 +78,6 @@ async function initApp() {
     if (stData.ok) {
       state.stations = stData.stations;
       state.passengerDiscounts = stData.passengerDiscounts || state.passengerDiscounts;
-      const modeBadge = document.getElementById('dataModeBadge');
-      if (modeBadge) {
-        modeBadge.textContent =
-          stData.dataMode === 'sql'
-            ? '資料模式：Azure SQL 直連'
-            : '資料模式：Mock 模擬引擎 (16 表 Schema 對齊)';
-      }
       renderStationDropdowns();
     }
 
@@ -98,7 +90,7 @@ async function initApp() {
 
     await runTrainSearch();
   } catch (err) {
-    showToast('初始化載入失敗：' + err.message, true);
+    showToast('載入資料失敗：' + err.message, true);
   }
 }
 
@@ -108,12 +100,7 @@ function renderStationDropdowns() {
   if (!fromSel || !toSel) return;
 
   const optsHtml = state.stations
-    .map(
-      (s) =>
-        `<option value="${s.Station_ID}">${escapeHtml(s.Station_Name)} (${escapeHtml(
-          s.Station_Code
-        )})</option>`
-    )
+    .map((s) => `<option value="${s.Station_ID}">${escapeHtml(s.Station_Name)}</option>`)
     .join('');
 
   fromSel.innerHTML = optsHtml;
@@ -126,12 +113,7 @@ function renderUserSelect() {
   const sel = document.getElementById('currentUserSelect');
   if (!sel) return;
   sel.innerHTML = state.users
-    .map(
-      (u) =>
-        `<option value="${u.Users_ID}">${escapeHtml(u.Name)} (${escapeHtml(
-          u.Account
-        )})</option>`
-    )
+    .map((u) => `<option value="${u.Users_ID}">${escapeHtml(u.Name)}</option>`)
     .join('');
   if (state.currentUserId) sel.value = String(state.currentUserId);
 }
@@ -154,7 +136,7 @@ document.getElementById('currentUserSelect')?.addEventListener('change', async (
   }
 });
 
-// ===== 新會員 Modal =====
+// ===== 註冊會員 Modal =====
 const userModal = document.getElementById('userModal');
 document.getElementById('openNewUserBtn')?.addEventListener('click', () => {
   userModal?.classList.remove('hidden');
@@ -180,7 +162,7 @@ document.getElementById('newUserForm')?.addEventListener('submit', async (e) => 
       body: JSON.stringify(payload),
     });
     const data = await res.json();
-    if (!res.ok || !data.ok) throw new Error(data.message || '建立會員失敗');
+    if (!res.ok || !data.ok) throw new Error(data.message || '註冊失敗');
 
     const uRes = await fetch('/api/users');
     const uData = await uRes.json();
@@ -190,13 +172,13 @@ document.getElementById('newUserForm')?.addEventListener('submit', async (e) => 
     await loadCurrentUsersPassengers();
     userModal?.classList.add('hidden');
     e.target.reset();
-    showToast(`已切換至會員：${data.user.Name} (${data.user.Account})`);
+    showToast(`歡迎加入，${data.user.Name}！已為您自動登入`);
   } catch (err) {
     showToast(err.message, true);
   }
 });
 
-// ===== TAB 1: 車次查詢與訂位 =====
+// ===== TAB 1: 車次查詢與訂票 =====
 document.getElementById('swapStationBtn')?.addEventListener('click', () => {
   const fromSel = document.getElementById('fromStationSelect');
   const toSel = document.getElementById('toStationSelect');
@@ -222,7 +204,7 @@ async function runTrainSearch() {
   document.getElementById('bookingComposerCard')?.classList.add('hidden');
   state.selectedRun = null;
 
-  listEl.innerHTML = '<p class="muted">正在查詢班次與區間剩餘座位...</p>';
+  listEl.innerHTML = '<p class="muted">正在查詢可預訂班次...</p>';
 
   try {
     const qs = new URLSearchParams({
@@ -237,7 +219,7 @@ async function runTrainSearch() {
     if (!res.ok || !data.ok) throw new Error(data.message || '查詢失敗');
 
     state.lastSearchRuns = data.runs;
-    metaEl.textContent = `共找到 ${data.runs.length} 班可搭乘列車（${
+    metaEl.textContent = `共 ${data.runs.length} 班可預訂列車（${
       seatClass === 'Business' ? '商務車廂' : '標準車廂'
     }）`;
 
@@ -263,35 +245,33 @@ async function runTrainSearch() {
           <div class="train-times">
             <div class="time-point">
               <strong>${escapeHtml(r.Departure_Time)}</strong>
-              <span>${escapeHtml(r.Boarding_Station_Name)} (Seq ${r.Boarding_Sequence})</span>
+              <span>${escapeHtml(r.Boarding_Station_Name)}</span>
             </div>
             <div class="duration-arrow">
               <div>${r.Duration_Minutes} 分鐘</div>
               <div class="duration-line"></div>
-              <div>${r.Stops.length - 1} 站區間</div>
+              <div>直達</div>
             </div>
             <div class="time-point">
               <strong>${escapeHtml(r.Arrival_Time)}</strong>
-              <span>${escapeHtml(r.Alighting_Station_Name)} (Seq ${r.Alighting_Sequence})</span>
+              <span>${escapeHtml(r.Alighting_Station_Name)}</span>
             </div>
           </div>
 
           <div class="stops-line">
-            區間停靠：${escapeHtml(stopNames)}
+            停靠站：${escapeHtml(stopNames)}
           </div>
 
           <div class="train-price-col">
-            <div class="price-tag">NT$ ${r.Base_Adult_Fare.toLocaleString()} <small>全票</small></div>
-            <div class="seat-remain ${lowClass}">區間餘位：${r.Available_Seats} / ${
-          r.Total_Seats
-        } 席</div>
+            <div class="price-tag">NT$ ${r.Base_Adult_Fare.toLocaleString()} <small>起</small></div>
+            <div class="seat-remain ${lowClass}">尚有 ${r.Available_Seats} 席</div>
           </div>
 
           <div>
             <button type="button" class="btn-primary select-run-btn" data-run-id="${r.Run_ID}" ${
           r.Available_Seats === 0 ? 'disabled' : ''
         }>
-              ${r.Available_Seats === 0 ? '已客滿' : '選擇班次'}
+              ${r.Available_Seats === 0 ? '已客滿' : '選擇此班次'}
             </button>
           </div>
         </div>`;
@@ -316,7 +296,6 @@ async function openBookingComposer(runId) {
     el.classList.toggle('selected', Number(el.dataset.runId) === runId);
   });
 
-  // 預設帶入第一位常用乘客，若無則給一列空白
   if (state.savedPassengers.length > 0) {
     const p = state.savedPassengers[0];
     state.draftPassengers = [
@@ -468,7 +447,7 @@ function renderSavedPassengerChips() {
   const wrap = document.getElementById('savedPassengerChips');
   if (!wrap) return;
   if (state.savedPassengers.length === 0) {
-    wrap.innerHTML = '<span class="muted">尚無常用乘客，可直接於下方填寫自動儲存</span>';
+    wrap.innerHTML = '<span class="muted">請於下方填寫乘車旅客資料</span>';
     return;
   }
   wrap.innerHTML = state.savedPassengers
@@ -476,7 +455,7 @@ function renderSavedPassengerChips() {
       const typeLabel = state.passengerDiscounts[p.Passenger_Type]?.label || p.Passenger_Type;
       return `<button type="button" class="chip add-saved-pax-btn" data-pax-id="${
         p.Passenger_ID
-      }">+ 帶入 ${escapeHtml(p.Name)} (${escapeHtml(typeLabel)})</button>`;
+      }">+ 帶入常用乘客：${escapeHtml(p.Name)} (${escapeHtml(typeLabel)})</button>`;
     })
     .join('');
 
@@ -504,8 +483,8 @@ function renderSavedPassengerChips() {
 }
 
 document.getElementById('addBlankPaxBtn')?.addEventListener('click', () => {
-  if (state.draftPassengers.length >= 6) {
-    showToast('單次展示建議最多新增 6 位旅客', true);
+  if (state.draftPassengers.length >= 10) {
+    showToast('單筆訂位最多可預訂 10 位旅客', true);
     return;
   }
   state.draftPassengers.push({
@@ -596,7 +575,7 @@ document.getElementById('submitReservationBtn')?.addEventListener('click', async
 
   if (mode === 'MANUAL' && state.pickedSeatIds.length !== state.draftPassengers.length) {
     showToast(
-      `手動選位模式下，請在座位圖點選 ${state.draftPassengers.length} 個座位（目前已選 ${state.pickedSeatIds.length} 個）`,
+      `請在車廂座位圖選擇 ${state.draftPassengers.length} 個座位（目前已選 ${state.pickedSeatIds.length} 個）`,
       true
     );
     return;
@@ -604,7 +583,7 @@ document.getElementById('submitReservationBtn')?.addEventListener('click', async
 
   for (const p of state.draftPassengers) {
     if (!p.name.trim() || !p.idNumber.trim()) {
-      showToast('請填妥每位乘車旅客的姓名與身分證字號', true);
+      showToast('請填寫每位旅客的姓名與身分證字號', true);
       return;
     }
   }
@@ -637,7 +616,7 @@ document.getElementById('submitReservationBtn')?.addEventListener('click', async
 
     await loadCurrentUsersPassengers();
     showToast(
-      `訂位成功！訂位代號 #${data.reservation.Reservation_ID}（已鎖定座位，請完成付款開票）`
+      `訂位成功！您的訂位代號為 #${data.reservation.Reservation_ID}，請於期限內完成付款`
     );
     document.getElementById('orderScopeSelect').value = 'all';
     document.getElementById('orderStatusFilter').value = '';
@@ -647,16 +626,22 @@ document.getElementById('submitReservationBtn')?.addEventListener('click', async
     showToast(err.message, true);
   } finally {
     btn.disabled = false;
-    btn.textContent = '確認送出訂位';
+    btn.textContent = '確認訂位';
   }
 });
 
-// ===== TAB 2: 訂單管理、付款與退票 =====
+// ===== TAB 2: 訂單管理與退票 =====
 const STATUS_LABELS = {
-  PENDING_PAYMENT: '待付款 (鎖位中)',
-  PAID: '已付款・已開立車票',
-  PARTIALLY_CANCELLED: '部分車票已退票',
-  CANCELLED: '已全部取消退票',
+  PENDING_PAYMENT: '待付款',
+  PAID: '已付款',
+  PARTIALLY_CANCELLED: '部分退票',
+  CANCELLED: '已取消',
+};
+
+const SEAT_STATUS_LABELS = {
+  HELD: '已保留座位',
+  CONFIRMED: '已確認座位',
+  RELEASED: '已釋放',
 };
 
 document.getElementById('refreshOrdersBtn')?.addEventListener('click', loadOrders);
@@ -677,7 +662,7 @@ async function loadOrders() {
   if (status) qs.set('status', status);
   if (reservationId) qs.set('reservationId', reservationId);
 
-  container.innerHTML = '<div class="card muted">正在載入訂單與 16 表關聯紀錄...</div>';
+  container.innerHTML = '<div class="card muted">正在載入訂單資料...</div>';
 
   try {
     const res = await fetch(`/api/reservations?${qs}`);
@@ -708,18 +693,19 @@ function renderOrderCardHtml(r) {
     const isCancelled = d.Detail_Status === 'CANCELLED';
     const seatLabel = d.Car_No
       ? `${d.Car_No} 車 ${d.Seat_No} (${d.Seat_Class === 'Business' ? '商務' : '標準'})`
-      : '未配位';
-    const saStatus = d.Seat_Assignment?.Assignment_Status || '-';
+      : '尚未劃位';
+    const saStatusText =
+      SEAT_STATUS_LABELS[d.Seat_Assignment?.Assignment_Status] || '';
 
     let ticketCell = '<span class="muted">付款後核發</span>';
     if (d.Ticket && d.Ticket.Ticket_Status === 'ISSUED') {
       ticketCell = `<button type="button" class="qr-btn view-qr-btn" data-res-id="${
         r.Reservation_ID
-      }" data-detail-id="${d.Detail_ID}">檢視 QR 車票</button>`;
+      }" data-detail-id="${d.Detail_ID}">檢視電子車票</button>`;
     } else if (isCancelled) {
       const fee = d.Cancellation_Item?.Cancellation_Fee ?? 0;
-      const rfd = d.Refund ? `退款 NT$${d.Refund.Refund_Amount}` : '未付款免退費';
-      ticketCell = `<span class="muted">已作廢（手續費 NT$${fee} / ${rfd}）</span>`;
+      const rfd = d.Refund ? `已退款 NT$${d.Refund.Refund_Amount}` : '未付款取消';
+      ticketCell = `<span class="muted">已退票（手續費 NT$${fee}・${rfd}）</span>`;
     }
 
     return `
@@ -739,13 +725,9 @@ function renderOrderCardHtml(r) {
     )}</small></td>
         <td>${escapeHtml(d.Boarding_Station_Name)} ${escapeHtml(
       d.Departure_Time
-    )} → ${escapeHtml(d.Alighting_Station_Name)} ${escapeHtml(
-      d.Arrival_Time
-    )}<br/><small class="muted">站序 Seq ${d.Boarding_Sequence} → ${
-      d.Alighting_Sequence
-    }</small></td>
-        <td>${escapeHtml(seatLabel)}<br/><small class="muted">鎖位狀態: ${escapeHtml(
-      saStatus
+    )} → ${escapeHtml(d.Alighting_Station_Name)} ${escapeHtml(d.Arrival_Time)}</td>
+        <td>${escapeHtml(seatLabel)}<br/><small class="muted">${escapeHtml(
+      saStatusText
     )}</small></td>
         <td><strong>NT$ ${d.Fare.toLocaleString()}</strong></td>
         <td>${ticketCell}</td>
@@ -754,20 +736,9 @@ function renderOrderCardHtml(r) {
 
   const resLogsHtml = r.Reservation_Logs.map(
     (l) =>
-      `<li><code>${new Date(l.Changed_At).toLocaleString('zh-TW')}</code> [${escapeHtml(
-        l.Old_Status
-      )} → <strong>${escapeHtml(l.New_Status)}</strong>] ${escapeHtml(l.Change_Reason)}</li>`
-  ).join('');
-
-  const payLogsHtml = r.Payments.flatMap((p) =>
-    p.Logs.map(
-      (pl) =>
-        `<li><code>${new Date(pl.Logged_At).toLocaleString('zh-TW')}</code> 金流單 <code>${escapeHtml(
-          p.Transaction_No
-        )}</code> (${escapeHtml(p.Payment_Method)}) — 回應碼 <code>${escapeHtml(
-          pl.Response_Code
-        )}</code>: ${escapeHtml(pl.Response_Message)} (Retry: ${pl.Retry_Count})</li>`
-    )
+      `<li>${new Date(l.Changed_At).toLocaleString('zh-TW')} — ${escapeHtml(
+        l.Change_Reason
+      )}</li>`
   ).join('');
 
   return `
@@ -775,10 +746,10 @@ function renderOrderCardHtml(r) {
       <div class="order-card-head">
         <div>
           <strong>訂位代號：#${r.Reservation_ID}</strong>
-          <span class="muted" style="margin-left:10px;">訂票會員：${escapeHtml(
+          <span class="muted" style="margin-left:10px;">訂購人：${escapeHtml(
             r.User_Name
-          )} (${escapeHtml(r.User_Account)})</span>
-          <div class="muted">建立時間：${new Date(r.Reservation_Time).toLocaleString(
+          )}</span>
+          <div class="muted">訂位時間：${new Date(r.Reservation_Time).toLocaleString(
             'zh-TW'
           )}</div>
         </div>
@@ -786,7 +757,7 @@ function renderOrderCardHtml(r) {
           <span class="status-pill st-${escapeHtml(r.Reservation_Status)}">${escapeHtml(
     statusText
   )}</span>
-          <div style="margin-top:4px;font-weight:800;color:#c2410c;">訂單總額：NT$ ${r.Total_Amount.toLocaleString()}</div>
+          <div style="margin-top:4px;font-weight:800;color:#c2410c;">總金額：NT$ ${r.Total_Amount.toLocaleString()}</div>
         </div>
       </div>
 
@@ -799,9 +770,9 @@ function renderOrderCardHtml(r) {
                 <th>乘客 / 票種</th>
                 <th>車次 / 日期</th>
                 <th>起訖區間</th>
-                <th>座位 / 配位狀態</th>
+                <th>座位</th>
                 <th>票價</th>
-                <th>電子車票 / 退票狀態</th>
+                <th>電子車票 / 狀態</th>
               </tr>
             </thead>
             <tbody>${rowsHtml}</tbody>
@@ -820,12 +791,11 @@ function renderOrderCardHtml(r) {
                 <option value="CREDIT_CARD">信用卡一次付清</option>
                 <option value="LINE_PAY">LINE Pay</option>
                 <option value="APPLE_PAY">Apple Pay</option>
-                <option value="ATM">ATM 虛擬帳號</option>
+                <option value="ATM">ATM 轉帳</option>
               </select>
-              <button type="button" class="btn-primary pay-order-btn" data-res-id="${r.Reservation_ID}">立即付款並開票</button>
-              <button type="button" class="btn-outline-sm fail-pay-btn" data-res-id="${r.Reservation_ID}" title="寫入一筆失敗紀錄至 Payment_Log 以展示 Retry_Count">模擬刷卡失敗</button>
+              <button type="button" class="btn-primary pay-order-btn" data-res-id="${r.Reservation_ID}">立即付款取票</button>
             `
-                : '<span class="muted">已完成付款作業</span>'
+                : '<span class="muted">已完成付款</span>'
             }
           </div>
 
@@ -833,8 +803,8 @@ function renderOrderCardHtml(r) {
             ${
               canCancel
                 ? `
-              <input type="text" class="cancel-reason-input" data-res-id="${r.Reservation_ID}" placeholder="退票原因（選填）" value="行程異動線上退票" />
-              <button type="button" class="btn-danger-sm cancel-selected-btn" data-res-id="${r.Reservation_ID}">退勾選車票（釋放座位）</button>
+              <input type="text" class="cancel-reason-input" data-res-id="${r.Reservation_ID}" placeholder="退票原因（選填）" value="行程異動" />
+              <button type="button" class="btn-danger-sm cancel-selected-btn" data-res-id="${r.Reservation_ID}">退勾選車票</button>
             `
                 : ''
             }
@@ -844,13 +814,8 @@ function renderOrderCardHtml(r) {
         }
 
         <details class="audit-details">
-          <summary>展開稽核紀錄（Reservation_Log ${r.Reservation_Logs.length} 筆・Payment_Log ${
-    r.Payments.length
-  } 筆）</summary>
-          <ul class="audit-list">
-            ${resLogsHtml}
-            ${payLogsHtml}
-          </ul>
+          <summary>查看訂單異動紀錄（${r.Reservation_Logs.length} 筆）</summary>
+          <ul class="audit-list">${resLogsHtml}</ul>
         </details>
       </div>
     </article>`;
@@ -858,10 +823,7 @@ function renderOrderCardHtml(r) {
 
 function bindOrderCardEvents(container, reservations) {
   container.querySelectorAll('.pay-order-btn').forEach((btn) => {
-    btn.addEventListener('click', () => handlePayOrder(btn.dataset.resId, false));
-  });
-  container.querySelectorAll('.fail-pay-btn').forEach((btn) => {
-    btn.addEventListener('click', () => handlePayOrder(btn.dataset.resId, true));
+    btn.addEventListener('click', () => handlePayOrder(btn.dataset.resId));
   });
   container.querySelectorAll('.cancel-selected-btn').forEach((btn) => {
     btn.addEventListener('click', () => handleCancelOrder(btn.dataset.resId));
@@ -879,26 +841,19 @@ function bindOrderCardEvents(container, reservations) {
   });
 }
 
-async function handlePayOrder(resId, simulateFailure) {
+async function handlePayOrder(resId) {
   const sel = document.querySelector(`.pay-method-sel[data-res-id="${resId}"]`);
   const paymentMethod = sel ? sel.value : 'CREDIT_CARD';
   try {
     const res = await fetch(`/api/reservations/${resId}/pay`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ paymentMethod, simulateFailure }),
+      body: JSON.stringify({ paymentMethod }),
     });
     const data = await res.json();
     if (!res.ok || !data.ok) throw new Error(data.message || '付款失敗');
 
-    if (simulateFailure) {
-      showToast(
-        `已模擬刷卡失敗並寫入 Payment_Log（展開下方稽核紀錄即可查看 Retry_Count）`,
-        true
-      );
-    } else {
-      showToast(`訂單 #${resId} 付款成功！已開立 QR Code 電子車票`);
-    }
+    showToast(`訂單 #${resId} 付款成功！已為您核發行動電子車票`);
     loadOrders();
   } catch (err) {
     showToast(err.message, true);
@@ -911,7 +866,7 @@ async function handleCancelOrder(resId) {
   );
   const detailIds = Array.from(cbs).map((cb) => Number(cb.value));
   if (detailIds.length === 0) {
-    showToast('請至少勾選 1 張要退票的車票明細', true);
+    showToast('請至少勾選 1 張要退票的車票', true);
     return;
   }
   const reasonInput = document.querySelector(
@@ -928,9 +883,7 @@ async function handleCancelOrder(resId) {
     const data = await res.json();
     if (!res.ok || !data.ok) throw new Error(data.message || '退票失敗');
 
-    showToast(
-      `訂單 #${resId} 已完成 ${detailIds.length} 張車票退票，座位已即時釋放回車廂座位池！`
-    );
+    showToast(`訂單 #${resId} 已完成 ${detailIds.length} 張車票退票作業`);
     loadOrders();
   } catch (err) {
     showToast(err.message, true);
@@ -961,14 +914,12 @@ function openQrModal(resObj, detail) {
   )} (${escapeHtml(detail.Passenger_Type_Label)})</div>
       <div class="qr-fake-matrix" aria-hidden="true"></div>
       <div><code>${escapeHtml(detail.Ticket.QR_Code)}</code></div>
-      <div class="muted" style="margin-top:6px;">Ticket_ID: #${
-        detail.Ticket.Ticket_ID
-      }｜狀態: ${escapeHtml(detail.Ticket.Ticket_Status)}</div>
+      <div class="muted" style="margin-top:6px;">電子票號 #${detail.Ticket.Ticket_ID}｜請於閘門感應進站</div>
     </div>`;
   qrModal?.classList.remove('hidden');
 }
 
-// ===== TAB 3: 營運統計儀表板 =====
+// ===== TAB 3: 營運統計 =====
 document.getElementById('refreshAnalyticsBtn')?.addEventListener('click', loadAnalytics);
 document.getElementById('havingInput')?.addEventListener('change', loadAnalytics);
 
@@ -983,24 +934,24 @@ async function loadAnalytics() {
 
     const k = data.kpis;
     document.getElementById('kpiCardsGrid').innerHTML = `
-      <div class="kpi-box"><div class="kpi-label">總訂位筆數</div><div class="kpi-val">${k.Total_Reservations}</div><div class="kpi-fn">COUNT(Reservation_ID)</div></div>
-      <div class="kpi-box"><div class="kpi-label">有效車票張數</div><div class="kpi-val">${k.Active_Tickets}</div><div class="kpi-fn">COUNT(Detail_ID)</div></div>
-      <div class="kpi-box"><div class="kpi-label">已開票實收營收</div><div class="kpi-val">NT$ ${k.Paid_Revenue.toLocaleString()}</div><div class="kpi-fn">SUM(Fare)</div></div>
-      <div class="kpi-box"><div class="kpi-label">平均單張票價</div><div class="kpi-val">NT$ ${k.Avg_Ticket_Fare.toLocaleString()}</div><div class="kpi-fn">AVG(Fare)</div></div>
-      <div class="kpi-box"><div class="kpi-label">最高 / 最低票價</div><div class="kpi-val">NT$ ${k.Max_Ticket_Fare} / ${k.Min_Ticket_Fare}</div><div class="kpi-fn">MAX(Fare) / MIN(Fare)</div></div>
-      <div class="kpi-box"><div class="kpi-label">退票手續費 / 累計退款</div><div class="kpi-val">NT$ ${k.Cancellation_Fee_Income} / ${k.Total_Refunded}</div><div class="kpi-fn">SUM(Cancellation_Fee / Refund)</div></div>
+      <div class="kpi-box"><div class="kpi-label">總訂位筆數</div><div class="kpi-val">${k.Total_Reservations} 筆</div></div>
+      <div class="kpi-box"><div class="kpi-label">有效車票張數</div><div class="kpi-val">${k.Active_Tickets} 張</div></div>
+      <div class="kpi-box"><div class="kpi-label">實收票款營收</div><div class="kpi-val">NT$ ${k.Paid_Revenue.toLocaleString()}</div></div>
+      <div class="kpi-box"><div class="kpi-label">平均單張票價</div><div class="kpi-val">NT$ ${k.Avg_Ticket_Fare.toLocaleString()}</div></div>
+      <div class="kpi-box"><div class="kpi-label">最高 / 最低票價</div><div class="kpi-val">NT$ ${k.Max_Ticket_Fare} / ${k.Min_Ticket_Fare}</div></div>
+      <div class="kpi-box"><div class="kpi-label">退票手續費 / 累計退款</div><div class="kpi-val">NT$ ${k.Cancellation_Fee_Income} / ${k.Total_Refunded}</div></div>
     `;
 
     document.getElementById('stationStatsTableWrap').innerHTML = data.stationStats.length
       ? `<table class="data-table">
-          <thead><tr><th>起程站</th><th>票數 COUNT</th><th>總營收 SUM</th><th>均價 AVG</th></tr></thead>
+          <thead><tr><th>起程站</th><th>票數</th><th>總營收</th><th>平均票價</th></tr></thead>
           <tbody>
             ${data.stationStats
               .map(
                 (s) =>
-                  `<tr><td><strong>${escapeHtml(s.Station_Name)}</strong> (${escapeHtml(
-                    s.Station_Code
-                  )})</td><td>${s.Ticket_Count} 張</td><td>NT$ ${s.Total_Revenue.toLocaleString()}</td><td>NT$ ${s.Avg_Fare.toLocaleString()}</td></tr>`
+                  `<tr><td><strong>${escapeHtml(s.Station_Name)}</strong></td><td>${
+                    s.Ticket_Count
+                  } 張</td><td>NT$ ${s.Total_Revenue.toLocaleString()}</td><td>NT$ ${s.Avg_Fare.toLocaleString()}</td></tr>`
               )
               .join('')}
           </tbody>
@@ -1023,9 +974,7 @@ async function loadAnalytics() {
               .join('')}
           </tbody>
         </table>`
-      : `<p class="muted">無符合 HAVING COUNT &gt;= ${escapeHtml(
-          minTicketHaving
-        )} 的車次</p>`;
+      : `<p class="muted">無符合最少 ${escapeHtml(minTicketHaving)} 張票數條件的車次</p>`;
 
     const maxPaxCount = Math.max(1, ...data.passengerTypeStats.map((p) => p.Count));
     document.getElementById('paxTypeBarsWrap').innerHTML = data.passengerTypeStats
@@ -1034,36 +983,19 @@ async function loadAnalytics() {
         return `
           <div>
             <div class="bar-item-head">
-              <strong>${escapeHtml(p.Label)} (<code>${escapeHtml(
-          p.Passenger_Type
-        )}</code>)</strong>
+              <strong>${escapeHtml(p.Label)}</strong>
               <span>${p.Count} 張｜NT$ ${p.Revenue.toLocaleString()}</span>
             </div>
             <div class="bar-track"><div class="bar-fill" style="width:${pct}%"></div></div>
           </div>`;
       })
       .join('');
-
-    document.getElementById('sqlShowcaseContainer').innerHTML = data.sqlShowcases
-      .map(
-        (item) => `
-        <div class="sql-block">
-          <div class="sql-block-head">
-            <span>${escapeHtml(item.title)}</span>
-            <div>${item.tags
-              .map((t) => `<span class="badge-sql" style="margin-left:4px;">${escapeHtml(t)}</span>`)
-              .join('')}</div>
-          </div>
-          <pre class="sql-pre">${escapeHtml(item.sql)}</pre>
-        </div>`
-      )
-      .join('');
   } catch (err) {
     showToast(err.message, true);
   }
 }
 
-// ===== TAB 4: 高鐵 AI 規則助手（RAG Chatbot） =====
+// ===== TAB 4: AI 智慧客服 =====
 const aiBadge = document.getElementById('aiBadge');
 const chatMessages = document.getElementById('chatMessages');
 const chatForm = document.getElementById('chatForm');
@@ -1117,14 +1049,14 @@ async function checkAiStatus() {
     const data = await res.json();
     if (data.configured) {
       aiBadge.className = 'ai-badge ai-badge-ready';
-      aiBadge.textContent = `AI 已就緒（${data.model}）`;
+      aiBadge.textContent = 'AI 客服線上服務中';
     } else {
       aiBadge.className = 'ai-badge ai-badge-warn';
-      aiBadge.textContent = '尚未設定 AI 金鑰';
+      aiBadge.textContent = 'AI 服務維護中';
     }
   } catch {
     aiBadge.className = 'ai-badge ai-badge-warn';
-    aiBadge.textContent = '無法取得 AI 狀態';
+    aiBadge.textContent = '暫時離線';
   }
 }
 
@@ -1138,7 +1070,7 @@ async function sendChatMessage(question) {
   chatSendBtn.disabled = true;
   chatSendBtn.textContent = '思考中...';
 
-  const loadingNode = appendMessage('bot', '正在檢索高鐵規則知識庫並整理回答...');
+  const loadingNode = appendMessage('bot', '正在為您查詢高鐵相關規範...');
 
   try {
     const res = await fetch('/api/ai/chat', {
@@ -1160,7 +1092,7 @@ async function sendChatMessage(question) {
         chatHistory.splice(0, chatHistory.length - 12);
       }
     } else {
-      appendMessage('bot', data.message || '無法取得 AI 回覆，請稍後再試。', {
+      appendMessage('bot', data.message || '暫時無法回覆，請稍後再試。', {
         isError: true,
       });
     }
@@ -1190,7 +1122,7 @@ quickChips.forEach((chip) => {
   });
 });
 
-// ===== TAB 5: Azure SQL Database 連線檢查 =====
+// ===== TAB 5: 資料庫連線檢查 =====
 const checkBtn = document.getElementById('checkBtn');
 const statusBox = document.getElementById('statusBox');
 
@@ -1226,7 +1158,7 @@ async function checkHealth() {
     statusBox.textContent = '無法連線至後端 API：' + err.message;
   } finally {
     checkBtn.disabled = false;
-    checkBtn.textContent = '測試 Azure SQL 連線';
+    checkBtn.textContent = '測試資料庫連線';
   }
 }
 

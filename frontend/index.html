@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>台灣高鐵網路訂票系統 | THSR Booking System</title>
+  <title>台灣高鐵網路訂票系統 | THSR Booking</title>
   <link rel="stylesheet" href="/css/style.css" />
 </head>
 <body>
@@ -13,29 +13,28 @@
       <div class="brand">
         <span class="brand-badge">THSR</span>
         <div>
-          <div class="brand-title">高鐵網路訂票系統</div>
-          <div class="brand-sub">輔大資工・資料庫系統概論期末專題</div>
+          <div class="brand-title">台灣高鐵網路訂票系統</div>
+          <div class="brand-sub">Taiwan High Speed Rail Online Booking</div>
         </div>
       </div>
 
       <div class="topbar-actions">
-        <span id="dataModeBadge" class="mode-pill">資料模式載入中...</span>
         <div class="user-switcher">
-          <label for="currentUserSelect">目前會員：</label>
-          <select id="currentUserSelect" aria-label="切換示範會員"></select>
-          <button id="openNewUserBtn" type="button" class="btn-ghost-sm">+ 新會員</button>
+          <label for="currentUserSelect">會員：</label>
+          <select id="currentUserSelect" aria-label="切換會員"></select>
+          <button id="openNewUserBtn" type="button" class="btn-ghost-sm">+ 註冊會員</button>
         </div>
       </div>
     </div>
 
-    <!-- 五大功能導覽列 -->
+    <!-- 功能導覽列 -->
     <nav class="nav-tabs-bar">
       <div class="container nav-tabs">
-        <button type="button" class="nav-tab active" data-tab="tab-booking">1. 車次查詢與訂票</button>
-        <button type="button" class="nav-tab" data-tab="tab-orders">2. 訂單管理・付款・退票</button>
-        <button type="button" class="nav-tab" data-tab="tab-analytics">3. 營運統計儀表板</button>
-        <button type="button" class="nav-tab" data-tab="tab-ai">4. AI 高鐵智慧客服</button>
-        <button type="button" class="nav-tab" data-tab="tab-project">5. 專題架構與 ER 圖</button>
+        <button type="button" class="nav-tab active" data-tab="tab-booking">車次查詢與訂票</button>
+        <button type="button" class="nav-tab" data-tab="tab-orders">訂單管理與退票</button>
+        <button type="button" class="nav-tab" data-tab="tab-analytics">營運統計</button>
+        <button type="button" class="nav-tab" data-tab="tab-ai">AI 智慧客服</button>
+        <button type="button" class="nav-tab" data-tab="tab-project">關於本專題</button>
       </div>
     </nav>
   </header>
@@ -48,8 +47,8 @@
       <div class="card">
         <div class="section-head">
           <div>
-            <h2>車次查詢與線上訂位</h2>
-            <p class="muted">對應資料表：<code>Station</code>、<code>Train_Run</code>、<code>Train_Stop</code>、<code>Seat</code>、<code>Seat_Assignment</code>（含區間重疊防超賣檢查）</p>
+            <h2>車次查詢與線上訂票</h2>
+            <p class="muted">請選擇起訖站、乘車日期與車廂種類，立即查詢可預訂班次</p>
           </div>
         </div>
 
@@ -85,15 +84,15 @@
           </div>
 
           <div class="field">
-            <label for="seatClassSelect">車廂艙等</label>
+            <label for="seatClassSelect">車廂種類</label>
             <select id="seatClassSelect">
               <option value="Standard">標準車廂對號座</option>
-              <option value="Business">商務車廂 (第 6 車)</option>
+              <option value="Business">商務車廂</option>
             </select>
           </div>
 
           <div class="search-submit-col">
-            <button type="submit" class="btn-primary btn-block">查詢可訂班次</button>
+            <button type="submit" class="btn-primary btn-block">查詢車次</button>
           </div>
         </form>
       </div>
@@ -101,7 +100,7 @@
       <!-- 查詢結果班次列表 -->
       <div id="trainResultsCard" class="card">
         <div class="section-head">
-          <h3 id="trainResultsTitle">可預訂班次列表</h3>
+          <h3 id="trainResultsTitle">可預訂班次</h3>
           <span id="trainResultsMeta" class="muted"></span>
         </div>
         <div id="trainResultsList" class="train-list"></div>
@@ -117,36 +116,36 @@
           <button id="closeComposerBtn" type="button" class="btn-outline-sm">重新選班次</button>
         </div>
 
-        <!-- 配位模式選擇 -->
+        <!-- 座位偏好選擇 -->
         <div class="sub-block">
-          <label class="block-label">座位分配方式（<code>Seat_Assignment.Assignment_Mode</code>）</label>
+          <label class="block-label">座位偏好</label>
           <div class="mode-radios">
             <label class="radio-card">
               <input type="radio" name="assignmentMode" value="AUTO" checked />
-              <span>系統自動配位 (AUTO)</span>
+              <span>無偏好（系統自動配位）</span>
             </label>
             <label class="radio-card">
               <input type="radio" name="assignmentMode" value="WINDOW" />
-              <span>靠窗優先 (A / E 座)</span>
+              <span>靠窗優先（A / E 座）</span>
             </label>
             <label class="radio-card">
               <input type="radio" name="assignmentMode" value="AISLE" />
-              <span>走道優先 (C / D 座)</span>
+              <span>走道優先（C / D 座）</span>
             </label>
             <label class="radio-card">
               <input type="radio" name="assignmentMode" value="MANUAL" />
-              <span>車廂座位圖手動選位 (MANUAL)</span>
+              <span>自行選擇車廂座位</span>
             </label>
           </div>
 
           <!-- 視覺化車廂座位圖 -->
           <div id="seatMapPanel" class="seat-map-panel hidden">
             <div class="seat-map-header">
-              <strong>點選下方空位（已選 <span id="selectedSeatCount">0</span> / 需求 <span id="requiredSeatCount">1</span> 席）</strong>
+              <strong>請點選空位（已選 <span id="selectedSeatCount">0</span> / 需求 <span id="requiredSeatCount">1</span> 席）</strong>
               <div class="seat-legend">
                 <span><i class="legend-box free"></i> 可選空位</span>
-                <span><i class="legend-box picked"></i> 您選的座位</span>
-                <span><i class="legend-box occupied"></i> 該區間已售/鎖定</span>
+                <span><i class="legend-box picked"></i> 已選座位</span>
+                <span><i class="legend-box occupied"></i> 已售出</span>
               </div>
             </div>
             <div id="seatMapContainer" class="seat-cars-grid"></div>
@@ -157,10 +156,10 @@
         <div class="sub-block">
           <div class="pax-toolbar">
             <div>
-              <label class="block-label">乘車旅客名單（<code>Passenger</code> → <code>Reservation_Detail</code>）</label>
+              <label class="block-label">乘車旅客資訊</label>
               <div id="savedPassengerChips" class="saved-pax-chips"></div>
             </div>
-            <button id="addBlankPaxBtn" type="button" class="btn-outline-sm">+ 新增空白旅客</button>
+            <button id="addBlankPaxBtn" type="button" class="btn-outline-sm">+ 新增旅客</button>
           </div>
 
           <div id="passengerRowsContainer" class="pax-rows"></div>
@@ -169,47 +168,45 @@
         <!-- 總金額與送出 -->
         <div class="composer-footer">
           <div class="total-preview">
-            預估總票價：<strong id="composerTotalFare">NT$ 0</strong>
-            <small class="muted">（送出後將鎖定座位 30 分鐘，可於下一步模擬付款開立 QR 電子票）</small>
+            應付總金額：<strong id="composerTotalFare">NT$ 0</strong>
+            <small class="muted">（訂位成立後請於 30 分鐘內完成付款取票）</small>
           </div>
-          <button id="submitReservationBtn" type="button" class="btn-primary btn-lg">確認送出訂位</button>
+          <button id="submitReservationBtn" type="button" class="btn-primary btn-lg">確認訂位</button>
         </div>
       </div>
     </section>
 
-    <!-- ==================== TAB 2: 訂單管理・付款・退票 ==================== -->
+    <!-- ==================== TAB 2: 訂單管理與退票 ==================== -->
     <section id="tab-orders" class="tab-panel">
       <div class="card">
         <div class="section-head">
           <div>
-            <h2>訂單管理、線上付款與部分/整筆退票</h2>
-            <p class="muted">
-              完整串聯：<code>Reservation</code>、<code>Reservation_Detail</code>、<code>Ticket</code>、<code>Payment</code>、<code>Payment_Log</code>、<code>Cancellation</code>、<code>Cancellation_Item</code>、<code>Refund</code>、<code>Reservation_Log</code>
-            </p>
+            <h2>訂位查詢、付款與退票</h2>
+            <p class="muted">查詢訂位紀錄、完成線上付款取票，或辦理單張／整筆退票</p>
           </div>
           <button id="refreshOrdersBtn" type="button" class="btn-outline-sm">重新整理</button>
         </div>
 
         <div class="filter-bar">
           <div class="field-inline">
-            <label for="orderScopeSelect">檢視範圍：</label>
+            <label for="orderScopeSelect">顯示範圍：</label>
             <select id="orderScopeSelect">
-              <option value="all">全部示範訂單（方便 Demo 檢視）</option>
-              <option value="mine">僅顯示目前登入會員</option>
+              <option value="all">全部訂單</option>
+              <option value="mine">僅我的訂單</option>
             </select>
           </div>
           <div class="field-inline">
             <label for="orderStatusFilter">訂單狀態：</label>
             <select id="orderStatusFilter">
               <option value="">全部狀態</option>
-              <option value="PENDING_PAYMENT">待付款 (PENDING_PAYMENT)</option>
-              <option value="PAID">已付款開票 (PAID)</option>
-              <option value="PARTIALLY_CANCELLED">部分退票 (PARTIALLY_CANCELLED)</option>
-              <option value="CANCELLED">已全部取消 (CANCELLED)</option>
+              <option value="PENDING_PAYMENT">待付款</option>
+              <option value="PAID">已付款</option>
+              <option value="PARTIALLY_CANCELLED">部分退票</option>
+              <option value="CANCELLED">已取消</option>
             </select>
           </div>
           <div class="field-inline search-id-box">
-            <input id="orderIdSearchInput" type="text" placeholder="輸入訂位代號 (例 20260001)" />
+            <input id="orderIdSearchInput" type="text" placeholder="輸入訂位代號查詢" />
             <button id="orderIdSearchBtn" type="button" class="btn-secondary-sm">查詢</button>
           </div>
         </div>
@@ -218,15 +215,15 @@
       <div id="ordersListContainer" class="orders-stack"></div>
     </section>
 
-    <!-- ==================== TAB 3: 營運統計儀表板 ==================== -->
+    <!-- ==================== TAB 3: 營運統計 ==================== -->
     <section id="tab-analytics" class="tab-panel">
       <div class="card">
         <div class="section-head">
           <div>
-            <h2>高鐵營運數據分析儀表板</h2>
-            <p class="muted">對應課程規格書 SQL 要求：多表 <code>JOIN</code>、5 種聚合函數（<code>COUNT / SUM / AVG / MAX / MIN</code>）、<code>GROUP BY</code> 與 <code>HAVING</code></p>
+            <h2>營運數據總覽</h2>
+            <p class="muted">即時統計各車站載客量、熱門班次與票種銷售概況</p>
           </div>
-          <button id="refreshAnalyticsBtn" type="button" class="btn-outline-sm">更新即時數據</button>
+          <button id="refreshAnalyticsBtn" type="button" class="btn-outline-sm">更新數據</button>
         </div>
 
         <div id="kpiCardsGrid" class="kpi-grid"></div>
@@ -235,17 +232,16 @@
       <div class="analytics-two-col">
         <div class="card">
           <div class="section-head">
-            <h3>各起程站訂票數與營收排行</h3>
-            <span class="badge-sql">JOIN + GROUP BY</span>
+            <h3>各起程站訂票與營收排行</h3>
           </div>
           <div id="stationStatsTableWrap"></div>
         </div>
 
         <div class="card">
           <div class="section-head">
-            <h3>熱門車次營收排行</h3>
+            <h3>熱門車次排行</h3>
             <div class="having-control">
-              <label for="havingInput"><code>HAVING COUNT &gt;=</code></label>
+              <label for="havingInput">最少票數篩選：</label>
               <input id="havingInput" type="number" min="1" max="20" value="1" />
             </div>
           </div>
@@ -255,32 +251,23 @@
 
       <div class="card">
         <div class="section-head">
-          <h3>各乘客票種銷售分佈（<code>Passenger_Type</code>）</h3>
-          <span class="badge-sql">JOIN Passenger + GROUP BY</span>
+          <h3>各票種銷售分佈</h3>
         </div>
         <div id="paxTypeBarsWrap" class="bars-list"></div>
       </div>
-
-      <div class="card">
-        <div class="section-head">
-          <h3>對應 SQL Server (T-SQL) 查詢語法展示</h3>
-          <span class="muted">期末 Demo 口試可直接展開解說</span>
-        </div>
-        <div id="sqlShowcaseContainer" class="sql-showcase-list"></div>
-      </div>
     </section>
 
-    <!-- ==================== TAB 4: AI 高鐵智慧客服 ==================== -->
+    <!-- ==================== TAB 4: AI 智慧客服 ==================== -->
     <section id="tab-ai" class="tab-panel">
       <div class="card chat-card">
         <div class="chat-header">
           <div>
-            <h2>高鐵 AI 規則助手（RAG 知識庫檢索）</h2>
+            <h2>高鐵 AI 智慧客服</h2>
             <p class="chat-subtitle">
-              結合高鐵乘車與退改票規則知識庫即時作答；待 Azure SQL 匯入 16 張資料表後將擴充 NL2SQL 自然語言查班次。
+              24 小時解答訂票時間、退換票手續費、早鳥／大學生優惠、行李與寵物搭乘規範
             </p>
           </div>
-          <span id="aiBadge" class="ai-badge ai-badge-checking">檢查 AI 狀態中...</span>
+          <span id="aiBadge" class="ai-badge ai-badge-checking">連線中...</span>
         </div>
 
         <div class="quick-prompts" aria-label="常見問題快捷鍵">
@@ -294,7 +281,7 @@
         <div id="chatMessages" class="chat-messages">
           <div class="msg msg-bot">
             <div class="msg-bubble">
-              你好！我是高鐵 AI 規則助手。你可以點上方常見問題，或直接輸入任何關於高鐵訂票、退票、優惠、行李或車站的問題！
+              您好！我是台灣高鐵 AI 智慧客服。您可以點選上方常見問題，或直接輸入任何關於訂票、退票、優惠與乘車規範的問題！
             </div>
           </div>
         </div>
@@ -303,7 +290,7 @@
           <input
             id="chatInput"
             type="text"
-            placeholder="輸入問題，例如：訂票後最晚什麼時候要付款？"
+            placeholder="請輸入您的問題，例如：訂票後最晚什麼時候要付款？"
             autocomplete="off"
             required
           />
@@ -312,46 +299,46 @@
       </div>
     </section>
 
-    <!-- ==================== TAB 5: 專題架構與 ER 圖 ==================== -->
+    <!-- ==================== TAB 5: 關於本專題（計畫專屬頁面） ==================== -->
     <section id="tab-project" class="tab-panel">
       <div class="card">
         <div class="section-head">
           <div>
-            <h2>計畫專屬網頁：系統架構與雲端連線檢測</h2>
-            <p class="muted">符合課程規範：Client-Server 雲端部署（無 ngrok Tunneling）+ Azure SQL Server + GitHub CI/CD</p>
+            <h2>關於本專題：系統架構與資料庫設計</h2>
+            <p class="muted">輔仁大學資訊工程學系・資料庫系統概論期末專題</p>
           </div>
-          <a href="https://github.com/wcyoao/fju_booking_system" target="_blank" rel="noopener" class="btn-outline-sm">開啟 GitHub Repo ↗</a>
+          <a href="https://github.com/wcyoao/fju_booking_system" target="_blank" rel="noopener" class="btn-outline-sm">GitHub 原始碼 ↗</a>
         </div>
 
         <div class="arch-flow">
           <div class="arch-node">
-            <strong>Browser Frontend</strong>
-            <span>HTML5 / CSS3 / Vanilla JS</span>
+            <strong>前端網頁</strong>
+            <span>HTML5 / CSS3 / JavaScript</span>
           </div>
           <div class="arch-arrow">→</div>
           <div class="arch-node">
-            <strong>Azure App Service</strong>
-            <span>Node.js (Express) + Service Layer</span>
+            <strong>雲端應用伺服器</strong>
+            <span>Azure App Service (Node.js / Express)</span>
           </div>
           <div class="arch-arrow">→</div>
           <div class="arch-node">
-            <strong>Azure SQL Database</strong>
-            <span>SQL Server (16 Tables / 21 FKs)</span>
+            <strong>關聯式資料庫</strong>
+            <span>Azure SQL Database (SQL Server)</span>
           </div>
           <div class="arch-arrow">+</div>
           <div class="arch-node">
-            <strong>LLM / RAG Engine</strong>
-            <span>OpenRouter + 高鐵知識庫</span>
+            <strong>AI 智慧客服</strong>
+            <span>LLM + RAG 高鐵規則知識庫</span>
           </div>
         </div>
 
         <div class="status-check-wrap">
           <div class="status-header">
-            <strong>雲端 Azure SQL Server (<code>fjusql.database.windows.net / DB</code>) 即時連通測試</strong>
-            <button id="checkBtn" class="btn-secondary-sm" type="button">測試 Azure SQL 連線</button>
+            <strong>雲端 Azure SQL 資料庫連線狀態檢測</strong>
+            <button id="checkBtn" class="btn-secondary-sm" type="button">測試資料庫連線</button>
           </div>
           <div id="statusBox" class="status-box status-idle">
-            點擊右側按鈕即時向雲端 Azure SQL Database 發送測試查詢。
+            點擊右側按鈕測試系統與雲端 SQL Server 的即時連線狀態。
           </div>
         </div>
       </div>
@@ -359,69 +346,46 @@
       <div class="card">
         <div class="section-head">
           <div>
-            <h3>關聯式資料庫 Schema Diagram（16 Relations / 21 Foreign Keys）</h3>
-            <p class="muted">點擊圖片可在新分頁開啟高解析原圖檢視</p>
+            <h3>關聯式資料庫架構圖（16 Relations / 21 Foreign Keys）</h3>
+            <p class="muted">點擊圖片可開啟高解析原圖</p>
           </div>
-          <a href="/er-diagram/schema_diagram.png" target="_blank" rel="noopener" class="btn-outline-sm">放大檢視原圖 ↗</a>
+          <a href="/er-diagram/schema_diagram.png" target="_blank" rel="noopener" class="btn-outline-sm">檢視原圖 ↗</a>
         </div>
 
         <a href="/er-diagram/schema_diagram.png" target="_blank" rel="noopener" class="er-img-link">
-          <img src="/er-diagram/schema_diagram.png" alt="THSR Booking System 16-Table Relational Schema Diagram" class="er-img" />
+          <img src="/er-diagram/schema_diagram.png" alt="THSR Booking System Relational Schema Diagram" class="er-img" />
         </a>
-
-        <div class="schema-domains-grid">
-          <div class="domain-box">
-            <h4>1. 會員與乘客 (2 表)</h4>
-            <p><code>Users</code>、<code>Passenger</code> — 管理登入帳號與多位常用乘車人身分證、票種別。</p>
-          </div>
-          <div class="domain-box">
-            <h4>2. 班次・停靠・座位 (4 表)</h4>
-            <p><code>Station</code>、<code>Train_Run</code>、<code>Train_Stop</code>、<code>Seat</code> — 記錄高鐵 12 站順序、每日運行車次與車廂座位配置。</p>
-          </div>
-          <div class="domain-box">
-            <h4>3. 訂位・區間選位・車票 (4 表)</h4>
-            <p><code>Reservation</code>、<code>Reservation_Detail</code>、<code>Seat_Assignment</code>、<code>Ticket</code> — 以起訖站序防範區間座位衝突並核發 QR 電子票。</p>
-          </div>
-          <div class="domain-box">
-            <h4>4. 付款・部分退票・退款 (4 表)</h4>
-            <p><code>Payment</code>、<code>Cancellation</code>、<code>Cancellation_Item</code>、<code>Refund</code> — 支援多種支付、單張退票手續費與退款追蹤。</p>
-          </div>
-          <div class="domain-box">
-            <h4>5. 狀態與金流稽核 (2 表)</h4>
-            <p><code>Reservation_Log</code>、<code>Payment_Log</code> — 完整記錄訂單狀態變遷與刷卡授權重試歷程。</p>
-          </div>
-        </div>
       </div>
     </section>
   </main>
 
-  <!-- 新增/切換會員簡易彈窗 -->
+  <!-- 註冊新會員彈窗 -->
   <div id="userModal" class="modal-backdrop hidden">
     <div class="modal-card">
       <div class="section-head">
-        <h3>註冊 / 快速建立示範會員（<code>Users</code>）</h3>
+        <h3>註冊新會員</h3>
         <button id="closeUserModalBtn" type="button" class="btn-close">✕</button>
       </div>
       <form id="newUserForm" class="modal-form">
         <div class="field">
-          <label>帳號 (Account) *</label>
-          <input id="newUserAccount" type="text" placeholder="例如：fju_demo02" required />
+          <label>會員帳號 *</label>
+          <input id="newUserAccount" type="text" placeholder="請輸入英文或數字帳號" required />
         </div>
         <div class="field">
-          <label>姓名 (Name) *</label>
+          <label>真實姓名 *</label>
           <input id="newUserName" type="text" placeholder="例如：張雅筑" required />
         </div>
         <div class="field">
-          <label>信箱 (Email)</label>
-          <input id="newUserEmail" type="email" placeholder="yazhu@mail.fju.edu.tw" />
+          <label>電子信箱</label>
+          <input id="newUserEmail" type="email" placeholder="example@email.com" />
         </div>
         <div class="field">
-          <label>手機 (Phone)</label>
+          <label>聯絡手機</label>
           <input id="newUserPhone" type="text" placeholder="0918-123-456" />
         </div>
         <div class="modal-actions">
           <button type="button" id="cancelUserModalBtn" class="btn-outline-sm">取消</button>
-          <button type="submit" class="btn-primary">建立並切換會員</button>
+          <button type="submit" class="btn-primary">完成註冊</button>
         </div>
       </form>
     </div>
@@ -431,7 +395,7 @@
   <div id="qrModal" class="modal-backdrop hidden">
     <div class="modal-card qr-modal-card">
       <div class="section-head">
-        <h3>高鐵行動電子車票（<code>Ticket</code>）</h3>
+        <h3>高鐵行動電子車票</h3>
         <button id="closeQrModalBtn" type="button" class="btn-close">✕</button>
       </div>
       <div id="qrModalBody"></div>
