@@ -18,6 +18,14 @@ function getDataMode() {
   return 'sql';
 }
 
+function parsePositiveInt(val) {
+  if (val === undefined || val === null) return null;
+  const cleaned = String(val).trim().replace(/^#/, '');
+  if (!/^\d+$/.test(cleaned)) return null;
+  const num = Number(cleaned);
+  return Number.isSafeInteger(num) && num > 0 ? num : null;
+}
+
 function formatSqlDate(val) {
   if (!val) return '';
   if (val instanceof Date) return val.toISOString().slice(0, 10);
@@ -216,14 +224,17 @@ async function loginUser({ account, password }) {
 }
 
 async function verifyReservationOwner(reservationId, usersId) {
+  const resId = parsePositiveInt(reservationId);
+  if (!resId) throw new Error('請輸入有效的數字訂位代號');
+
   const pool = await getPool();
   const res = await pool
     .request()
-    .input('Reservation_ID', sql.Int, Number(reservationId))
+    .input('Reservation_ID', sql.Int, resId)
     .query(`SELECT Users_ID FROM dbo.Reservation WHERE Reservation_ID = @Reservation_ID;`);
 
   if (res.recordset.length === 0) {
-    throw new Error(`找不到訂位代號 #${reservationId}`);
+    throw new Error(`找不到訂位代號 #${resId}`);
   }
   if (res.recordset[0].Users_ID !== Number(usersId)) {
     throw new Error('無權限存取或操作其他會員的訂位紀錄');
@@ -943,9 +954,13 @@ async function listReservations({ usersId, reservationId, status } = {}) {
   const request = pool.request();
   const where = [];
 
-  if (reservationId) {
+  if (reservationId !== undefined && reservationId !== null && String(reservationId).trim() !== '') {
+    const parsedId = parsePositiveInt(reservationId);
+    if (!parsedId) {
+      return [];
+    }
     where.push('r.Reservation_ID = @Reservation_ID');
-    request.input('Reservation_ID', sql.Int, Number(reservationId));
+    request.input('Reservation_ID', sql.Int, parsedId);
   }
   if (usersId) {
     where.push('r.Users_ID = @Users_ID');
@@ -977,10 +992,13 @@ async function listReservations({ usersId, reservationId, status } = {}) {
 }
 
 async function getReservationById(reservationId) {
+  const resId = parsePositiveInt(reservationId);
+  if (!resId) throw new Error('請輸入有效的數字訂位代號');
+
   const pool = await getPool();
   const res = await pool
     .request()
-    .input('Reservation_ID', sql.Int, Number(reservationId))
+    .input('Reservation_ID', sql.Int, resId)
     .query(`
       SELECT
         r.Reservation_ID,
@@ -996,7 +1014,7 @@ async function getReservationById(reservationId) {
       WHERE r.Reservation_ID = @Reservation_ID;
     `);
   if (res.recordset.length === 0) {
-    throw new Error(`找不到訂位代號 #${reservationId}`);
+    throw new Error(`找不到訂位代號 #${resId}`);
   }
   const hydrated = await hydrateReservations(pool, res.recordset);
   return hydrated[0];
@@ -1007,18 +1025,21 @@ async function payReservation(
   reservationId,
   { paymentMethod = 'CREDIT_CARD', simulateFailure = false } = {}
 ) {
+  const resId = parsePositiveInt(reservationId);
+  if (!resId) throw new Error('請輸入有效的數字訂位代號');
+
   const pool = await getPool();
   const allowedMethods = ['CREDIT_CARD', 'LINE_PAY', 'ATM'];
   const cleanMethod = allowedMethods.includes(paymentMethod) ? paymentMethod : 'CREDIT_CARD';
 
   await pool
     .request()
-    .input('Reservation_ID', sql.Int, Number(reservationId))
+    .input('Reservation_ID', sql.Int, resId)
     .input('Payment_Method', sql.VarChar(20), cleanMethod)
     .input('SimulateSuccess', sql.Bit, simulateFailure ? 0 : 1)
     .execute('dbo.sp_PayReservation');
 
-  return getReservationById(reservationId);
+  return getReservationById(resId);
 }
 
 // ===== 7. 退票與退款（PAID 呼叫 dbo.sp_CancelReservation；PENDING 未付款直接釋放鎖位） =====
@@ -1026,8 +1047,10 @@ async function cancelReservation(
   reservationId,
   { detailIds = [], reason = '會員線上申請退票' } = {}
 ) {
+  const resId = parsePositiveInt(reservationId);
+  if (!resId) throw new Error('請輸入有效的數字訂位代號');
+
   const pool = await getPool();
-  const resId = Number(reservationId);
 
   const check = await pool
     .request()
