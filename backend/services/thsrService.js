@@ -206,14 +206,8 @@ async function loginUser({ account, password }) {
     throw new Error('此會員帳號已停用，請聯繫客服');
   }
 
-  // 直接明碼比對（另支援系統內建假雜湊測試帳號 user01~user30 使用 demo1234 登入）
-  const isSeededDemoAccount =
-    typeof row.Password === 'string' &&
-    row.Password.startsWith('$2b$12$FakeHashForDemoOnly');
-  const passwordMatched =
-    row.Password === pwd || (isSeededDemoAccount && pwd === 'demo1234');
-
-  if (!passwordMatched) {
+  // 純明碼比對資料庫 Users.Password
+  if (row.Password !== pwd) {
     throw new Error('帳號或密碼錯誤');
   }
 
