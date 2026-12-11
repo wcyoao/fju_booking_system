@@ -1,3 +1,15 @@
+/**
+ * ============================================================================
+ * 檔案：backend/routes/ai.js（高鐵 AI 智慧客服與對話訂票路由）
+ *
+ * 【DEMO 導覽重點 — 混合式 AI 代理架構（Intent Routing + 參數化 SQL + RAG）】
+ *  1. 交易／查詢類意圖：先由 aiBookingAgent.js 解析起訖站、日期、車次、張數與改座需求，
+ *     直接透過參數化 SQL 與 sp_CreateReservation 讀寫真實 Azure SQL（零幻覺、防 SQL Injection）。
+ *  2. 規範問答類意圖：交由 knowledgeBase.js 進行中文 N-gram RAG 檢索，將高鐵規則 Top-3 段落
+ *     連同「防幻覺 System Prompt」送至外部 LLM（OpenRouter / Groq / Gemini）生成回答。
+ * ============================================================================
+ */
+
 const express = require('express');
 const { GoogleGenAI } = require('@google/genai');
 const { retrieveRelevantRules } = require('../services/knowledgeBase');

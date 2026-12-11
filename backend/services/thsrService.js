@@ -1,8 +1,21 @@
 /**
- * thsrService.js
- * 真實 Azure SQL Database (SQL Server / T-SQL) 資料存取服務層
- * 直接對接 16 張資料表、3 支 Stored Procedures (sp_CreateReservation / sp_PayReservation / sp_CancelReservation)、
- * 4 支 Triggers 與 2 個 Views (vw_ReservationSummary / vw_RunSeatOccupancy)。
+ * ============================================================================
+ * 檔案：backend/services/thsrService.js（核心 SQL Server 資料存取服務層）
+ *
+ * 【DEMO 導覽目錄 — 對應 16 張表、3 支 Stored Procedures、4 支 Triggers】
+ *  0. expireOverdueReservations : 自動將超過 15 分鐘未付款之 PENDING 訂位轉 EXPIRED 並釋放座位
+ *  1. listStations              : 查詢 Station (12站) 與 Train_Run 開放乘車日期
+ *  2. registerUser / loginUser  : 會員註冊、登入（寫入 dbo.Users 並自動建本人 Passenger）
+ *  3. searchTrainRuns / SeatMap : 多表 JOIN 查詢班次 + 區間重疊公式計算各車廂真實餘位
+ *  4. createReservation         : 呼叫 dbo.sp_CreateReservation（UPDLOCK/HOLDLOCK 防超賣）+ 多張票失敗自動回滾
+ *  5. listReservations          : 關聯查詢 Reservation / Detail / Seat / Ticket / Payment / Refund / Log
+ *  6. payReservation            : 呼叫 dbo.sp_PayReservation（寫入 Payment/Payment_Log 並開立 UUID QR Ticket）
+ *  7. cancelReservation         : 已付款呼叫 dbo.sp_CancelReservation（10%手續費+退款+釋放座位）；未付款直接釋放鎖位
+ *  7B. changeReservationSeat    : AI 對話更換座位（直接 UPDATE Seat_Assignment，受防重疊 Trigger 保護）
+ *  8. getAnalyticsSummary       : 管理員營運統計（JOIN + COUNT/SUM/AVG/MAX/MIN + GROUP BY / HAVING）
+ *
+ * 【安全性】所有 SQL 查詢皆使用 mssql Parameterized Query（@參數綁定），杜絕 SQL Injection。
+ * ============================================================================
  */
 
 const { sql, getPool } = require('../config/db');

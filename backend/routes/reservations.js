@@ -1,3 +1,17 @@
+/**
+ * ============================================================================
+ * 檔案：backend/routes/reservations.js（訂位、付款、退票 API 路由）
+ * 權限控制：整組路由套用 requireAuth，並於單筆操作前驗證 verifyReservationOwner，
+ *           確保會員只能讀取、付款或退掉「自己名下」的訂位紀錄。
+ *
+ *  - GET  /api/reservations            : 查詢本人最新訂位列表（支援訂位代號與狀態篩選）
+ *  - GET  /api/reservations/:id        : 查詢本人單筆訂位完整明細
+ *  - POST /api/reservations            : 建立訂位（底層呼叫 dbo.sp_CreateReservation）
+ *  - POST /api/reservations/:id/pay    : 線上付款開票（底層呼叫 dbo.sp_PayReservation）
+ *  - POST /api/reservations/:id/cancel : 單張或整筆退票（底層呼叫 dbo.sp_CancelReservation）
+ * ============================================================================
+ */
+
 const express = require('express');
 const thsrService = require('../services/thsrService');
 const { requireAuth } = require('../utils/auth');
