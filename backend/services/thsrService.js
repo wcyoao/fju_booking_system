@@ -264,6 +264,53 @@ async function addPassenger({ usersId, name, idNumber, phone, passengerType }) {
   return res.recordset[0];
 }
 
+// ===== 0. 自動清理超過 15 分鐘未付款之訂位（PENDING -> EXPIRED 並釋放 HELD 座位） =====
+let lastExpireCheckMs = 0;
+
+async function expireOverdueReservations(force = false) {
+  const nowMs = Date.now();
+  if (!force && nowMs - lastExpireCheckMs < 15000) return; // 節流：每 15 秒最多掃一次
+  lastExpireCheckMs = nowMs;
+
+  try {
+    const pool = await getPool();
+    await pool.request().query(`
+      DECLARE @ExpiredIds TABLE (Reservation_ID INT PRIMARY KEY);
+
+      INSERT INTO @ExpiredIds (Reservation_ID)
+      SELECT Reservation_ID
+      FROM dbo.Reservation
+      WHERE Reservation_Status = 'PENDING'
+        AND Expire_Time < SYSDATETIME();
+
+      IF EXISTS (SELECT 1 FROM @ExpiredIds)
+      BEGIN
+        UPDATE sa
+        SET sa.Assignment_Status = 'RELEASED',
+            sa.Released_At = SYSDATETIME()
+        FROM dbo.Seat_Assignment sa
+        INNER JOIN dbo.Reservation_Detail rd ON rd.Detail_ID = sa.Detail_ID
+        INNER JOIN @ExpiredIds e ON e.Reservation_ID = rd.Reservation_ID
+        WHERE sa.Assignment_Status = 'HELD';
+
+        UPDATE rd
+        SET rd.Detail_Status = 'CANCELLED'
+        FROM dbo.Reservation_Detail rd
+        INNER JOIN @ExpiredIds e ON e.Reservation_ID = rd.Reservation_ID
+        WHERE rd.Detail_Status = 'ACTIVE';
+
+        UPDATE r
+        SET r.Reservation_Status = 'EXPIRED'
+        FROM dbo.Reservation r
+        INNER JOIN @ExpiredIds e ON e.Reservation_ID = r.Reservation_ID
+        WHERE r.Reservation_Status = 'PENDING';
+      END;
+    `);
+  } catch (err) {
+    console.warn('[expireOverdueReservations]', err.message);
+  }
+}
+
 // ===== 3. 車次查詢與區間座位圖 =====
 async function searchTrainRuns({
   travelDate,
@@ -272,6 +319,7 @@ async function searchTrainRuns({
   seatClass = 'STANDARD',
   departureAfter = '00:00',
 }) {
+  await expireOverdueReservations();
   const fromId = Number(fromStationId);
   const toId = Number(toStationId);
   const normalizedClass = String(seatClass || 'STANDARD').toUpperCase();
@@ -418,6 +466,7 @@ async function searchTrainRuns({
 }
 
 async function getRunSeatMap({ runId, fromStationId, toStationId, seatClass = 'STANDARD' }) {
+  await expireOverdueReservations();
   const pool = await getPool();
   const normalizedClass = String(seatClass || 'STANDARD').toUpperCase();
 
@@ -631,60 +680,70 @@ async function createReservation({
   const newResId = firstSpRes.recordset[0].Reservation_ID;
   const expireTime = firstSpRes.recordset[0].Expire_Time;
 
-  // 若同筆訂位有第 2 位以上乘客，寫入同一個 Reservation_ID（由 Triggers 自動驗證區間防超賣並重算 Total_Amount）
-  for (let i = 1; i < resolvedPassengers.length; i++) {
-    const pax = resolvedPassengers[i];
-    const requestedType = String(
-      passengers[i]?.passengerType || pax.Passenger_Type || 'ADULT'
-    ).toUpperCase();
-    const fare = calculateFareBySequence(
-      Boarding_Sequence,
-      Alighting_Sequence,
-      requestedType
-    );
-    const dbMode = assignmentMode === 'MANUAL' ? 'MANUAL' : 'AUTO';
+  // 若同筆訂位有第 2 位以上乘客，寫入同一個 Reservation_ID（若中途失敗則自動補償取消整筆，確保原子性）
+  try {
+    for (let i = 1; i < resolvedPassengers.length; i++) {
+      const pax = resolvedPassengers[i];
+      const requestedType = String(
+        passengers[i]?.passengerType || pax.Passenger_Type || 'ADULT'
+      ).toUpperCase();
+      const fare = calculateFareBySequence(
+        Boarding_Sequence,
+        Alighting_Sequence,
+        requestedType
+      );
+      const dbMode = assignmentMode === 'MANUAL' ? 'MANUAL' : 'AUTO';
 
-    const detRes = await pool
-      .request()
-      .input('Reservation_ID', sql.Int, newResId)
-      .input('Passenger_ID', sql.Int, pax.Passenger_ID)
-      .input('Run_ID', sql.Int, Number(runId))
-      .input('Boarding_Stop_ID', sql.Int, Boarding_Stop_ID)
-      .input('Alighting_Stop_ID', sql.Int, Alighting_Stop_ID)
-      .input('Boarding_Sequence', sql.Int, Boarding_Sequence)
-      .input('Alighting_Sequence', sql.Int, Alighting_Sequence)
-      .input('Fare', sql.Int, fare)
-      .query(`
-        INSERT INTO dbo.Reservation_Detail (
-          Reservation_ID, Passenger_ID, Run_ID,
-          Boarding_Stop_ID, Alighting_Stop_ID,
-          Boarding_Sequence, Alighting_Sequence, Fare, Detail_Status
-        )
-        VALUES (
-          @Reservation_ID, @Passenger_ID, @Run_ID,
-          @Boarding_Stop_ID, @Alighting_Stop_ID,
-          @Boarding_Sequence, @Alighting_Sequence, @Fare, 'ACTIVE'
-        );
-        SELECT CAST(SCOPE_IDENTITY() AS INT) AS Detail_ID;
-      `);
+      const detRes = await pool
+        .request()
+        .input('Reservation_ID', sql.Int, newResId)
+        .input('Passenger_ID', sql.Int, pax.Passenger_ID)
+        .input('Run_ID', sql.Int, Number(runId))
+        .input('Boarding_Stop_ID', sql.Int, Boarding_Stop_ID)
+        .input('Alighting_Stop_ID', sql.Int, Alighting_Stop_ID)
+        .input('Boarding_Sequence', sql.Int, Boarding_Sequence)
+        .input('Alighting_Sequence', sql.Int, Alighting_Sequence)
+        .input('Fare', sql.Int, fare)
+        .query(`
+          INSERT INTO dbo.Reservation_Detail (
+            Reservation_ID, Passenger_ID, Run_ID,
+            Boarding_Stop_ID, Alighting_Stop_ID,
+            Boarding_Sequence, Alighting_Sequence, Fare, Detail_Status
+          )
+          VALUES (
+            @Reservation_ID, @Passenger_ID, @Run_ID,
+            @Boarding_Stop_ID, @Alighting_Stop_ID,
+            @Boarding_Sequence, @Alighting_Sequence, @Fare, 'ACTIVE'
+          );
+          SELECT CAST(SCOPE_IDENTITY() AS INT) AS Detail_ID;
+        `);
 
-    const detailId = detRes.recordset[0].Detail_ID;
-    await pool
-      .request()
-      .input('Detail_ID', sql.Int, detailId)
-      .input('Seat_ID', sql.Int, chosenSeatIds[i])
-      .input('Assignment_Mode', sql.VarChar(20), dbMode)
-      .input('Hold_Expire_Time', sql.DateTime2, expireTime)
-      .query(`
-        INSERT INTO dbo.Seat_Assignment (
-          Detail_ID, Seat_ID, Assignment_Mode, Assignment_Status,
-          Assigned_At, Released_At, Hold_Expire_Time
-        )
-        VALUES (
-          @Detail_ID, @Seat_ID, @Assignment_Mode, 'HELD',
-          SYSDATETIME(), NULL, @Hold_Expire_Time
-        );
-      `);
+      const detailId = detRes.recordset[0].Detail_ID;
+      await pool
+        .request()
+        .input('Detail_ID', sql.Int, detailId)
+        .input('Seat_ID', sql.Int, chosenSeatIds[i])
+        .input('Assignment_Mode', sql.VarChar(20), dbMode)
+        .input('Hold_Expire_Time', sql.DateTime2, expireTime)
+        .query(`
+          INSERT INTO dbo.Seat_Assignment (
+            Detail_ID, Seat_ID, Assignment_Mode, Assignment_Status,
+            Assigned_At, Released_At, Hold_Expire_Time
+          )
+          VALUES (
+            @Detail_ID, @Seat_ID, @Assignment_Mode, 'HELD',
+            SYSDATETIME(), NULL, @Hold_Expire_Time
+          );
+        `);
+    }
+  } catch (multiErr) {
+    // 補償回滾：釋放已配座位並取消此筆不完整訂位，避免殘留部分車票
+    try {
+      await cancelReservation(newResId, { detailIds: [], reason: '多人訂位部分座位衝突自動回滾' });
+    } catch {
+      // ignore cleanup error
+    }
+    throw multiErr;
   }
 
   return getReservationById(newResId);
@@ -879,6 +938,7 @@ async function hydrateReservations(pool, resRows) {
 }
 
 async function listReservations({ usersId, reservationId, status } = {}) {
+  await expireOverdueReservations();
   const pool = await getPool();
   const request = pool.request();
   const where = [];

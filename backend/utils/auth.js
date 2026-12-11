@@ -4,6 +4,25 @@ const TOKEN_SECRET =
   process.env.AUTH_SECRET || process.env.JWT_SECRET || 'fju-thsr-booking-secret-2026';
 const TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 天有效
 
+// 管理員帳號白名單（可透過 Azure 環境變數 ADMIN_ACCOUNTS="帳號1,帳號2" 隨時自訂）
+const DEFAULT_ADMINS = ['admin', 'user01', 'apple@gmail.com'];
+
+function getAdminAccountSet() {
+  const raw = process.env.ADMIN_ACCOUNTS;
+  const list = raw
+    ? raw
+        .split(',')
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean)
+    : DEFAULT_ADMINS.map((s) => s.toLowerCase());
+  return new Set(list);
+}
+
+function isAdminAccount(account) {
+  if (!account) return false;
+  return getAdminAccountSet().has(String(account).trim().toLowerCase());
+}
+
 function base64UrlEncode(str) {
   return Buffer.from(str, 'utf8')
     .toString('base64')
@@ -24,6 +43,7 @@ function signToken(user) {
       uid: user.Users_ID,
       account: user.Account,
       name: user.Name,
+      isAdmin: isAdminAccount(user.Account),
       exp: Date.now() + TOKEN_TTL_MS,
     })
   );
@@ -60,6 +80,7 @@ function verifyToken(token) {
       Users_ID: Number(data.uid),
       Account: data.account,
       Name: data.name,
+      isAdmin: isAdminAccount(data.account),
     };
   } catch {
     return null;
@@ -83,8 +104,23 @@ function requireAuth(req, res, next) {
   next();
 }
 
+function requireAdmin(req, res, next) {
+  requireAuth(req, res, () => {
+    if (!req.user.isAdmin) {
+      return res.status(403).json({
+        ok: false,
+        code: 'FORBIDDEN',
+        message: '此功能僅限營運管理員帳號存取',
+      });
+    }
+    next();
+  });
+}
+
 module.exports = {
+  isAdminAccount,
   signToken,
   verifyToken,
   requireAuth,
+  requireAdmin,
 };
