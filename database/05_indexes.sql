@@ -1,2 +1,0 @@
--- 05_indexes.sql
--- TODO: 放置 CREATE INDEX 語法與效能對比測試（規格書必交 + 加分項 +2）

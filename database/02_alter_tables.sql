@@ -1,2 +1,0 @@
--- 02_alter_tables.sql
--- TODO: 放置 ALTER TABLE 語法（例如新增 CHECK 約束、欄位或外鍵）
