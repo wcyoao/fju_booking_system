@@ -30,21 +30,7 @@ fju_booking_system/
 
 ---
 
-## 本機開發啟動
 
-1. 複製 `.env.example` 為 `.env`，填入 Azure SQL 連線資訊：
-   - `DB_SERVER`（`fjusql.database.windows.net`）
-   - `DB_NAME`（`DB`）
-   - `DB_USER`
-   - `DB_PASSWORD`
-2. 安裝套件並啟動：
-   ```bash
-   npm install
-   npm start
-   ```
-3. 瀏覽器開啟 `http://localhost:3000` 即可測試。
-
----
 
 ## 部署至 Azure App Service
 
